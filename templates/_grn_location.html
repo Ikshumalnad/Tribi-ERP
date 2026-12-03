@@ -1,0 +1,77 @@
+{#- Store location on GRN lines: shows the item's current location as the
+    default, editable, optional. Each line sends location[] (what the box
+    says) and loc_was[] (what it started as), so the server can tell
+    "put it here" from "it no longer has a location" from "nothing said". -#}
+<script>
+function grnLocEsc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+// The cell for a new line. `prefill` is the location to start with, if known.
+function grnLocCell(prefill) {
+    const v = grnLocEsc(prefill || '');
+    return `<input type="text" name="location[]" class="input-field loc-input" list="known_locations"
+                   value="${v}" placeholder="Rack / bin (optional)" autocomplete="off"
+                   style="width: 100%; box-sizing: border-box;">
+            <input type="hidden" name="loc_was[]" class="loc-was" value="${v}">
+            <div class="loc-note"></div>`;
+}
+function grnLocNote(row) {
+    const input = row.querySelector('.loc-input');
+    const wasEl = row.querySelector('.loc-was');
+    const note  = row.querySelector('.loc-note');
+    if (!input || !note) return;
+    note.style.display = '';
+    const was = (wasEl ? wasEl.value : '').trim();
+    const now = (input.value || '').trim();
+    note.title = '';
+    if (!was && !now) { note.textContent = ''; return; }
+    if (was && now === was) { note.style.color = '#64748b'; note.textContent = 'current location'; return; }
+    if (was && !now) {
+        note.style.color = '#b91c1c'; note.textContent = 'clearing ' + was;
+        note.title = 'Once accepted at QC, the item will have no recorded location'; return;
+    }
+    if (was) {
+        note.style.color = '#b45309'; note.textContent = 'moving from ' + was;
+        note.title = 'Once accepted at QC, the item moves from ' + was + ' to ' + now; return;
+    }
+    note.style.color = '#b45309'; note.textContent = 'new location';
+}
+// Load the item's current location into a line. Leaves alone a box the
+// user has already typed in, so picking the item last never undoes them.
+function grnLocSync(row, who) {
+    const input = row.querySelector('.loc-input');
+    const wasEl = row.querySelector('.loc-was');
+    if (!input || !wasEl) return;
+    const key = who && (who.itemId || who.code) ? String(who.itemId || who.code) : '';
+    if (row.dataset.locKey === key) return;
+    row.dataset.locKey = key;
+    if (!key) {
+        wasEl.value = '';
+        if (input.dataset.touched !== '1') input.value = '';
+        grnLocNote(row);
+        return;
+    }
+    const q = who.itemId ? 'item_id=' + encodeURIComponent(who.itemId) : 'code=' + encodeURIComponent(who.code);
+    fetch('/api/item-location?' + q)
+        .then(r => r.json())
+        .then(data => {
+            if (row.dataset.locKey !== key) return;          // item changed meanwhile
+            const loc = data.location || '';
+            wasEl.value = loc;
+            if (input.dataset.touched !== '1') input.value = loc;
+            grnLocNote(row);
+        })
+        .catch(() => { /* no default then; the box stays as it is */ });
+}
+document.addEventListener('input', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('loc-input')) {
+        e.target.dataset.touched = '1';
+        const row = e.target.closest('tr') || e.target.parentNode;
+        if (row && row.querySelector('.loc-note')) grnLocNote(row);
+    }
+});
+</script>
+<style>
+.loc-note { font-size: 11px; margin-top: 2px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>

@@ -5,6 +5,12 @@
     <a href="/storage" class="btn-outline">← Back</a>
 </div>
 
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+    <div class="alert alert-{{ category }}">{{ message }}</div>
+  {% endfor %}
+{% endwith %}
+
 <div class="form-card">
     <form method="post" action="/storage/{{ storage.store_id }}/edit">
         <div class="form-grid">
@@ -25,7 +31,19 @@
             </div>
             <div class="form-group">
                 <label>Physical Store Availability <span class="required">*</span></label>
-                <input type="number" name="physical_availability" class="input-field" step="0.001" min="0" value="{{ storage.physical_availability }}" required>
+                <input type="number" name="physical_availability" id="adj_qty" class="input-field" step="any" min="0"
+                       {%- set q = storage.physical_availability|string %}
+                       value="{{ q.rstrip('0').rstrip('.') if '.' in q else q }}" data-was="{{ q.rstrip('0').rstrip('.') if '.' in q else q }}" required>
+            </div>
+            <div class="form-group" style="grid-column: 1 / -1;">
+                <label>Remarks <span class="required" id="remarksStar" style="display:none;">*</span>
+                    <span style="font-weight:400; color:#94a3b8;">— why the stock is changing</span></label>
+                <textarea name="adjust_remarks" id="adjust_remarks" class="input-field" rows="2" maxlength="2000"
+                          placeholder="e.g. Physical count on 3 Dec · Damaged in handling, written off · Moved to Rack B-2"
+                          style="resize: vertical;">{{ adjust_remarks or '' }}</textarea>
+                <div id="remarksNote" style="font-size:12px; color:#64748b; margin-top:4px;">
+                    Needed whenever the quantity, location or item is changed. Kept in the item's history below.
+                </div>
             </div>
         </div>
 
@@ -36,7 +54,55 @@
     </form>
 </div>
 
+{% if history is defined %}
+<div class="form-card adj-history" style="margin-top:20px;">
+    <h3 style="font-size:15px; font-weight:600; color:#1a2e4a; margin-bottom:12px;">Stock adjustment history</h3>
+    {% if history %}
+    <table class="data-table">
+        <thead>
+            <tr><th style="white-space:nowrap;">When</th><th>By</th><th style="text-align:right;">Quantity</th>
+                <th style="text-align:right;">Change</th><th>Location</th><th style="min-width:280px;">Remarks</th></tr>
+        </thead>
+        <tbody>
+        {% for h in history %}
+            <tr>
+                <td style="white-space:nowrap;">{{ h.adjusted_at.strftime('%d-%b-%Y %H:%M') if h.adjusted_at else '' }}</td>
+                <td>{{ h.adjusted_by or '—' }}</td>
+                <td style="text-align:right; white-space:nowrap;">{{ h.old_qty|qty }} → {{ h.new_qty|qty }}</td>
+                <td style="text-align:right; white-space:nowrap; font-weight:600;
+                           color:{% if (h.qty_change or 0) > 0 %}#166534{% elif (h.qty_change or 0) < 0 %}#b91c1c{% else %}#64748b{% endif %};">
+                    {% if (h.qty_change or 0) > 0 %}+{% endif %}{{ h.qty_change|qty }}</td>
+                <td style="white-space:nowrap;">{% if (h.old_location or '') != (h.new_location or '') %}{{ h.old_location or '—' }} → {{ h.new_location or '—' }}{% else %}{{ h.new_location or '—' }}{% endif %}</td>
+                <td>{{ h.remarks }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div style="color:#94a3b8; font-size:13px;">No adjustments recorded yet. Changes saved here from now on will be listed with their remarks.</div>
+    {% endif %}
+</div>
+{% endif %}
+
 <script>
+// The remark is asked for once something actually changes; the server
+// checks the same thing, so this only saves a round trip.
+(function () {
+    const qty = document.getElementById('adj_qty');
+    const loc = document.querySelector('input[name="store_location"]');
+    const item = document.getElementById('item_id');
+    const rem = document.getElementById('adjust_remarks');
+    const star = document.getElementById('remarksStar');
+    const start = { qty: qty.dataset.was, loc: (loc.value || '').trim(), item: item.value };
+    function changed() {
+        return Number(qty.value) !== Number(start.qty) || (loc.value || '').trim() !== start.loc || item.value !== start.item;
+    }
+    function sync() { const c = changed(); rem.required = c; star.style.display = c ? '' : 'none'; }
+    [qty, loc].forEach(el => el.addEventListener('input', sync));
+    document.getElementById('item_search_input').addEventListener('change', () => setTimeout(sync, 0));
+    sync();
+})();
+
 document.addEventListener('DOMContentLoaded', function() {
     const searchInput = document.getElementById('item_search_input');
     const hiddenInput = document.getElementById('item_id');

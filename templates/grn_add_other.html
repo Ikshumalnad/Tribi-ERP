@@ -1,5 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
+{% include "_grn_location.html" %}
+<datalist id="known_locations">
+    {% for l in (locations or []) %}<option value="{{ l }}">{% endfor %}
+</datalist>
 <div class="page-header">
     <h1>New {{ grn_type_label }} GRN — {{ grn_no }}</h1>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
@@ -79,6 +83,7 @@
                 <tr>
                     <th style="min-width: 200px;">Item Code</th>
                     <th style="width: 140px;">Qty Received <span style="color:red;">*</span></th>
+                    <th style="width: 160px;">Store Location</th>
                     <th>Remarks</th>
                     <th style="width: 50px;"></th>
                 </tr>
@@ -118,6 +123,7 @@ function addOtherLine() {
         <td>
             <input type="number" step="0.001" min="0" value="0" name="qty_received[]" class="input-field" placeholder="0" required style="width: 100%;">
         </td>
+        <td>${grnLocCell('')}</td>
         <td>
             <input type="text" name="line_remarks[]" class="input-field" placeholder="Item notes..." style="width: 100%;">
         </td>
@@ -136,10 +142,10 @@ function onItemTyped(elem) {
 
     const found = allItems.find(i => i.item_code.toLowerCase() === code.toLowerCase());
     if (found) {
-        hiddenId.value = found.item_id;
+        hiddenId.value = found.item_id; grnLocSync(tr, { itemId: found.item_id });
         badge.innerHTML = '<span style="color:green; font-weight:600;">✓ ' + (found.item_desc || found.item_code) + '</span>';
     } else {
-        hiddenId.value = '';
+        hiddenId.value = ''; grnLocSync(tr, null);
         badge.innerHTML = code ? '<span style="color:red;">✕ Item code not found</span>' : '';
     }
 }

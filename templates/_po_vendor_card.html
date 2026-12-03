@@ -1,0 +1,114 @@
+{#- Vendor details as they will appear on this PO.
+
+    Filled from the vendor master when a vendor is picked, every box
+    editable. What is saved goes on this PO (and its PDF) only, unless
+    "Also update the vendor master" is ticked. Expects:
+      pv        initial values (dict of pv_* -> text), or none on Raise PO
+      pv_saved  True when the PO already has its own copy                -#}
+{% set pv = pv or {} %}
+<input type="hidden" name="pv_present" value="1">
+<div class="pv-card" id="pvCard">
+    <div class="pv-head">
+        <div>
+            <div class="pv-title">Vendor details on this PO</div>
+            <div class="pv-sub" id="pvSub">
+                {% if pv_saved %}As saved on this PO. Edit anything below.
+                {% else %}Filled in from the vendor record when you pick a vendor. Edit anything below.{% endif %}
+            </div>
+        </div>
+        <button type="button" class="btn-outline pv-reset" id="pvReset" onclick="pvResetFromVendor()"
+                title="Put back what the vendor record says">↺ Reset from vendor</button>
+    </div>
+    <div class="pv-grid">
+        <div class="form-group pv-wide">
+            <label>Vendor name</label>
+            <input type="text" name="pv_name" maxlength="255" value="{{ pv.pv_name or '' }}" placeholder="Full company name">
+        </div>
+        <div class="form-group pv-wide">
+            <label>Address</label>
+            <input type="text" name="pv_address" maxlength="255" value="{{ pv.pv_address or '' }}" placeholder="Street, building, area">
+        </div>
+        <div class="form-group">
+            <label>City</label>
+            <input type="text" name="pv_city" maxlength="100" value="{{ pv.pv_city or '' }}">
+        </div>
+        <div class="form-group">
+            <label>Pincode</label>
+            <input type="text" name="pv_pincode" maxlength="20" value="{{ pv.pv_pincode or '' }}" inputmode="numeric">
+        </div>
+        <div class="form-group">
+            <label>Country</label>
+            <input type="text" name="pv_country" maxlength="100" value="{{ pv.pv_country or '' }}">
+        </div>
+        <div class="form-group">
+            <label>Phone</label>
+            <input type="text" name="pv_phone" maxlength="50" value="{{ pv.pv_phone or '' }}">
+        </div>
+        <div class="form-group">
+            <label>Email</label>
+            <input type="email" name="pv_email" maxlength="255" value="{{ pv.pv_email or '' }}">
+        </div>
+        <div class="form-group">
+            <label>GST number</label>
+            <input type="text" name="pv_gst" maxlength="30" value="{{ pv.pv_gst or '' }}" style="text-transform: uppercase;">
+        </div>
+    </div>
+    <label class="pv-master">
+        <input type="checkbox" name="pv_update_master" value="1">
+        Also update the vendor master with these details, for future POs
+    </label>
+</div>
+<script>
+(function () {
+    // vendor master column -> card box
+    var MAP = { full_name: 'pv_name', address_line_1: 'pv_address', city: 'pv_city',
+                pincode: 'pv_pincode', country: 'pv_country', ph_no: 'pv_phone',
+                email_id: 'pv_email', gst_no: 'pv_gst' };
+    function box(name) { return document.querySelector('#pvCard [name="' + name + '"]'); }
+    function vendorById(id) {
+        var list = (typeof allVendors !== 'undefined') ? allVendors : [];
+        for (var i = 0; i < list.length; i++) if (String(list[i].vendor_id) === String(id)) return list[i];
+        return null;
+    }
+    function currentVendorValue() {
+        var sel = document.querySelector('select[name="vendor_id"]');
+        return sel ? sel.value : '';
+    }
+    function fill(v, typedName) {
+        Object.keys(MAP).forEach(function (col) {
+            var el = box(MAP[col]);
+            if (!el) return;
+            var val = v ? v[col] : '';
+            el.value = (val === null || val === undefined) ? '' : String(val);
+        });
+        if (!v && typedName) box('pv_name').value = typedName;
+        var sub = document.getElementById('pvSub');
+        if (sub) sub.textContent = v ? 'Filled in from the vendor record. Edit anything below.'
+                                     : (typedName ? 'New vendor: fill in their details — they are saved to the new vendor record too.'
+                                                  : 'Pick a vendor to fill these in.');
+    }
+    // Called when the vendor changes. Only refills when it really is a
+    // different vendor, so details already typed for this one are kept.
+    var last = null;
+    window.pvVendorChanged = function () {
+        var val = currentVendorValue();
+        if (last === null) { last = val; if ({{ 'true' if pv_saved else 'false' }}) return; }
+        else if (val === last) return;
+        last = val;
+        var v = vendorById(val);
+        fill(v, v ? '' : val);
+    };
+    window.pvResetFromVendor = function () {
+        var val = currentVendorValue();
+        var v = vendorById(val);
+        fill(v, v ? '' : val);
+    };
+    document.addEventListener('DOMContentLoaded', function () {
+        last = currentVendorValue();
+        // Raise PO starts with nothing saved; Amend shows what it has.
+        if (!{{ 'true' if pv_saved else 'false' }} && last && !box('pv_name').value) {
+            var v = vendorById(last); fill(v, v ? '' : last);
+        }
+    });
+})();
+</script>

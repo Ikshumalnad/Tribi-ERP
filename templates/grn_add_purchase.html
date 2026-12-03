@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% include "_grn_location.html" %}
 <div class="page-header" style="max-width: 1100px; margin: 0 auto 20px; display: flex; justify-content: space-between; align-items: center;">
     <h1>{% if is_convert %}Modify GRN Type — {{ grn_no }}{% else %}New Purchase GRN — {{ grn_no }}{% endif %}</h1>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
@@ -237,6 +238,7 @@ function loadPoDetails(poId) {
                     // Defaults to where the item lives today, so the storeman
                     // only types when something is actually moving.
                     store_location: item.store_location || '',
+                    was_location: item.store_location || '',
                     is_received: true
                 }));
                 
@@ -295,9 +297,10 @@ function renderTables() {
                     <div class="qty-warn" style="display:none; font-size:11px; color:#b91c1c; font-weight:600; margin-top:3px;"></div>
                 </td>
                 <td>
+                    <input type="hidden" name="loc_was[]" class="loc-was" value="${item.was_location != null ? item.was_location : (item.store_location || '')}">
                     <input type="text" name="location[]" class="input-field loc-input" list="known_locations"
                            value="${item.store_location || ''}"
-                           data-was="${item.store_location || ''}"
+                           data-was="${item.was_location != null ? item.was_location : (item.store_location || '')}"
                            oninput="updateItemLocation(${item.item_id}, this)"
                            placeholder="${item.store_location ? '' : 'Rack / bin…'}"
                            style="width: 100%; box-sizing: border-box;">

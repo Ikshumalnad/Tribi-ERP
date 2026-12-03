@@ -928,3 +928,30 @@ code, kbd, pre, samp {
     font-size: 13px;
     padding: 7px 14px;
 }
+
+/* ─── Vendor details on a PO (v1.1.i) ──────────────────────────────────── */
+.pv-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    padding: 16px 18px 14px;
+    margin: 4px 0 24px;
+}
+.pv-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+.pv-title { font-size: 14px; font-weight: 600; color: #1a2e4a; }
+.pv-sub { font-size: 12px; color: #64748b; margin-top: 2px; }
+.pv-reset { font-size: 12px !important; padding: 5px 12px !important; white-space: nowrap; }
+.pv-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 16px; }
+.pv-grid .pv-wide { grid-column: span 3; }
+.pv-grid .form-group { margin-bottom: 8px; }
+.pv-grid input { background: #fff; }
+.pv-master { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #334155; margin-top: 4px; cursor: pointer; }
+.pv-master input { width: auto; margin: 0; }
+@media (max-width: 760px) {
+    .pv-grid { grid-template-columns: 1fr; }
+    .pv-grid .pv-wide { grid-column: span 1; }
+}
+
+/* ─── Storage Edit: stock adjustment history (v1.1.j) ──────────────────── */
+.form-card.adj-history { max-width: none; }
+.adj-history .data-table td { vertical-align: top; }

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% include "_grn_location.html" %}
 <datalist id="known_locations">
     {% for l in (locations or []) %}<option value="{{ l }}">{% endfor %}
 </datalist>
@@ -127,8 +128,7 @@ function addAnyItemLine() {
             <input type="number" step="any" min="0" value="0" name="qty_received[]" class="input-field" placeholder="0" required style="width: 100%; font-weight: 600;">
         </td>
         <td>
-            <input type="text" name="location[]" class="input-field" list="known_locations"
-                   placeholder="Rack / bin (optional)" style="width: 100%; box-sizing: border-box;">
+            ${grnLocCell('')}
         </td>
         <td>
             <input type="text" name="line_remarks[]" class="input-field" placeholder="Item notes..." style="width: 100%;">
@@ -156,7 +156,7 @@ function onItemTyped(inputElem) {
     const code = inputElem.value.trim();
 
     if (!code) {
-        hiddenId.value = '';
+        hiddenId.value = ''; grnLocSync(row, null);
         descBadge.innerHTML = '<span style="color: #94a3b8;">Description will be fetched automatically</span>';
         descBadge.style.background = '#f8fafc';
         descBadge.style.borderColor = '#e2e8f0';
@@ -165,13 +165,13 @@ function onItemTyped(inputElem) {
 
     const found = allItems.find(it => it.item_code.toLowerCase() === code.toLowerCase());
     if (found) {
-        hiddenId.value = found.item_id;
+        hiddenId.value = found.item_id; grnLocSync(row, { itemId: found.item_id });
         descBadge.innerHTML = '<span style="color: #15803d; font-weight: 600; margin-right: 6px;">✓</span> <strong>' + (found.item_desc || 'No description available') + '</strong>' +
                               (found.mpn ? ' <span style="font-size:11px; color:#64748b; margin-left: 4px;">(MPN: ' + found.mpn + ')</span>' : '');
         descBadge.style.background = '#f0fdf4';
         descBadge.style.borderColor = '#86efac';
     } else {
-        hiddenId.value = '';
+        hiddenId.value = ''; grnLocSync(row, null);
         descBadge.innerHTML = '<span style="color: #dc2626; font-weight: 600;">✕ Item code not found</span>';
         descBadge.style.background = '#fef2f2';
         descBadge.style.borderColor = '#fca5a5';

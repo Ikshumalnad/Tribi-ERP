@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% include "_grn_location.html" %}
 <datalist id="known_locations">
     {% for l in (locations or []) %}<option value="{{ l }}">{% endfor %}
 </datalist>
@@ -169,6 +170,9 @@ function loadWoDetails(woId) {
                     unit: item.unit || '',
                     qty_received: 0,
                     remarks: '',
+                    // Where the item is kept now: the default, editable.
+                    store_location: (item.store_location || '').trim(),
+                    was_location: (item.store_location || '').trim(),
                     is_received: true
                 }));
 
@@ -215,10 +219,13 @@ function renderTables() {
                     <input type="number" step="any" min="0" name="qty_received[]" class="input-field" value="${item.qty_received}" onchange="updateItemQty(${item.item_id}, this.value)" required style="width: 100%; font-weight: 600;">
                 </td>
                 <td>
-                    <input type="text" name="location[]" class="input-field" list="known_locations"
+                    <input type="hidden" name="loc_was[]" class="loc-was" value="${item.was_location != null ? item.was_location : (item.store_location || '')}">
+                    <input type="text" name="location[]" class="input-field loc-input" list="known_locations"
                            value="${item.store_location || ''}"
+                           oninput="(woItemsState.find(i => i.item_id === ${item.item_id}) || {}).store_location = this.value"
                            placeholder="Rack / bin (optional)"
                            style="width: 100%; box-sizing: border-box;">
+                    <div class="loc-note"></div>
                 </td>
                 <td>
                     <input type="text" name="line_remarks[]" class="input-field" value="${item.remarks}" onchange="updateItemRemarks(${item.item_id}, this.value)" placeholder="Item return notes..." style="width: 100%;">

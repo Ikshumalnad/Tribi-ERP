@@ -57,6 +57,8 @@
             </div>
         </div>
 
+        {% include "_po_vendor_card.html" %}
+
         <h3 style="font-size: 15px; font-weight: 600; color: #1a2e4a; margin-top: 24px; margin-bottom: 16px; border-bottom: 1px solid #e0e0e0; padding-bottom: 6px;">
             Purchase Order Items
         </h3>
@@ -898,6 +900,7 @@ function applyVendorCurrency() {
 
 function onVendorChange() {
     applyVendorCurrency();
+    if (window.pvVendorChanged) pvVendorChanged();
     restoreAllVendors();
     const itemSelects = document.querySelectorAll('select[name="item_id[]"]');
     itemSelects.forEach(select => {

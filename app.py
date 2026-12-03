@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.h'
+APP_VERSION = '1.1.j'
 
 # Decimal places kept on every quantity.
 #
@@ -1367,6 +1367,143 @@ def vendor_columns(cursor):
     return _VENDOR_COLS_CACHE
 
 
+# ─── Vendor details as they appear on one PO ────────────────────────────
+# (form field, purchase_order column, its type, vendor master column, label)
+PO_VENDOR_FIELDS = [
+    ('pv_name',    'po_vendor_name',    'VARCHAR(255)', 'full_name',      'name'),
+    ('pv_address', 'po_vendor_address', 'VARCHAR(255)', 'address_line_1', 'address'),
+    ('pv_city',    'po_vendor_city',    'VARCHAR(100)', 'city',           'city'),
+    ('pv_pincode', 'po_vendor_pincode', 'VARCHAR(20)',  'pincode',        'pincode'),
+    ('pv_country', 'po_vendor_country', 'VARCHAR(100)', 'country',        'country'),
+    ('pv_phone',   'po_vendor_phone',   'VARCHAR(50)',  'ph_no',          'phone'),
+    ('pv_email',   'po_vendor_email',   'VARCHAR(255)', 'email_id',       'email'),
+    ('pv_gst',     'po_vendor_gst',     'VARCHAR(30)',  'gst_no',         'GST number'),
+]
+PO_VENDOR_COLUMNS = [(col, typ) for _f, col, typ, _m, _l in PO_VENDOR_FIELDS]
+
+
+def _one_line(v):
+    return ' '.join(str(v or '').split())
+
+
+def read_po_vendor_form(form):
+    """The vendor card from a PO form, or None if the form had no card."""
+    if form.get('pv_present') != '1':
+        return None
+    return {f: _one_line(form.get(f)) for f, *_ in PO_VENDOR_FIELDS}
+
+
+def vendor_card_values(cursor, vendor_id):
+    """What the card should start with for a vendor: its master record."""
+    out = {f: '' for f, *_ in PO_VENDOR_FIELDS}
+    if not vendor_id:
+        return out
+    have = vendor_columns(cursor)
+    cols = [m for _f, _c, _t, m, _l in PO_VENDOR_FIELDS if m in have]
+    cursor.execute("SELECT " + ", ".join(cols) + " FROM vendor WHERE vendor_id = %s", (vendor_id,))
+    row = cursor.fetchone() or {}
+    for f, _c, _t, m, _l in PO_VENDOR_FIELDS:
+        out[f] = '' if row.get(m) is None else str(row.get(m))
+    return out
+
+
+def po_card_values(cursor, po):
+    """What the card should show for an existing PO: its own copy if it has
+    one, otherwise the vendor master (POs raised before this existed)."""
+    if po and po.get('po_vendor_name') is not None:
+        return {f: '' if po.get(c) is None else str(po.get(c))
+                for f, c, *_ in PO_VENDOR_FIELDS}
+    return vendor_card_values(cursor, po.get('vendor_id') if po else None)
+
+
+def save_po_vendor(cursor, po_id, vendor_id, values, update_master):
+    """Store the card on the PO, and on the vendor master when asked.
+
+    Returns (notes, warnings) for the person. The PO copy always takes every
+    value as typed. The master only takes what fits its columns -- a value
+    that does not fit is left out and named, never cut short, the same rule
+    the vendor form follows.
+    """
+    notes, warnings = [], []
+    if values is None:
+        return notes, warnings
+    po_have = {c['COLUMN_NAME'] for c in get_table_columns(cursor, 'purchase_order')}
+    sets = [(c, values[f] or None) for f, c, *_ in PO_VENDOR_FIELDS if c in po_have]
+    if not sets:
+        warnings.append("Vendor details could not be kept on this PO: the database "
+                        "has not been given the columns for them yet. Restart the app "
+                        "once, or check tribi_errors.log.")
+    else:
+        # The name is what marks the PO as having its own copy, so it is
+        # never stored as NULL once the card has been saved.
+        sets = [(c, (v if v is not None else ('' if c == 'po_vendor_name' else None))) for c, v in sets]
+        cursor.execute("UPDATE purchase_order SET " + ", ".join(f"{c} = %s" for c, _ in sets) +
+                       " WHERE po_id = %s", [v for _, v in sets] + [po_id])
+
+    if not update_master or not vendor_id:
+        return notes, warnings
+
+    meta = {c['COLUMN_NAME']: c for c in get_table_columns(cursor, 'vendor')}
+    changes, skipped = {}, []
+    cursor.execute("SELECT * FROM vendor WHERE vendor_id = %s", (vendor_id,))
+    current = cursor.fetchone() or {}
+    for f, _c, _t, m, label in PO_VENDOR_FIELDS:
+        if m not in meta:
+            continue
+        val = values[f]
+        if m == 'full_name' and not val:
+            skipped.append(f"{label} (a vendor needs one)")
+            continue
+        if meta[m]['DATA_TYPE'] in ('int', 'bigint', 'smallint', 'mediumint'):
+            if val and not val.isdigit():
+                skipped.append(f"{label} '{val}' (the vendor record only holds digits there)")
+                continue
+            val = int(val) if val else None
+        else:
+            limit = meta[m].get('CHARACTER_MAXIMUM_LENGTH')
+            if val and limit and len(val) > limit:
+                skipped.append(f"{label} ({len(val)} characters; the vendor record holds {limit})")
+                continue
+            val = val or None
+        if m == 'gst_no' and val:
+            cursor.execute("SELECT short_name FROM vendor WHERE gst_no = %s AND vendor_id <> %s LIMIT 1",
+                           (val, vendor_id))
+            other = cursor.fetchone()
+            if other:
+                skipped.append(f"GST number {val} (already belongs to {other['short_name']})")
+                continue
+        old = current.get(m)
+        if (str(old) if old is not None else None) != (str(val) if val is not None else None):
+            changes[m] = val
+    if changes:
+        cursor.execute("UPDATE vendor SET " + ", ".join(f"{m} = %s" for m in changes) +
+                       " WHERE vendor_id = %s", list(changes.values()) + [vendor_id])
+        names = [label for _f, _c, _t, m, label in PO_VENDOR_FIELDS if m in changes]
+        notes.append("Vendor master updated: " + ", ".join(names) + ".")
+    if skipped:
+        warnings.append("Kept on this PO but not copied to the vendor master: " +
+                        "; ".join(skipped) + ".")
+    return notes, warnings
+
+
+def apply_po_vendor_copy(row):
+    """Make a PO row read the vendor details saved on the PO, when it has
+    them, instead of the vendor master. Call before fill_vendor_fields."""
+    if not row or row.get('po_vendor_name') is None:
+        return row
+    row['full_name'] = row['vendor_full_name'] = row.get('po_vendor_name') or row.get('full_name')
+    row['address_line_1'] = row.get('po_vendor_address') or ''
+    for extra in ('address_line_2', 'address_line_3', 'address_line_4'):
+        row[extra] = ''
+    row['city'] = row.get('po_vendor_city') or ''
+    row['pincode'] = row.get('po_vendor_pincode') or ''
+    row['country'] = row.get('po_vendor_country') or ''
+    row['ph_no'] = row.get('po_vendor_phone') or ''
+    row['email_id'] = row.get('po_vendor_email') or ''
+    row['gst_no'] = row.get('po_vendor_gst') or ''
+    return row
+
+
 def vendor_select(cursor, alias='v'):
     """SELECT fragment for the vendor fields the PO screens want.
 
@@ -1429,15 +1566,31 @@ def known_store_locations(cursor):
     return [r['loc'] for r in cursor.fetchall()]
 
 
+def grn_line_location(locations, was, i):
+    """What a GRN line says about where its goods go.
+
+    The box starts with the item's current location (`was`) and can be
+    edited. A value means "put it there"; an emptied box that had a location
+    means "it no longer has one"; a box that was empty and stayed empty says
+    nothing. Returned as the value, '' or None respectively.
+    """
+    loc = ' '.join(str(locations[i] if i < len(locations) else '').split())
+    prev = ' '.join(str(was[i] if i < len(was) else '').split())
+    if loc:
+        return loc
+    return '' if prev else None
+
+
 def set_grn_item_location(cursor, grn_item_id, location):
     """Record where a received line is being put.
 
-    Does nothing when the column is absent or no location was given, so a
-    form that does not offer the field behaves exactly as before.
+    None leaves the line without an instruction (the column stays NULL, as
+    every line before this did). '' is stored as '' and means "clear the
+    item's location" when QC accepts it. Does nothing if the column is absent.
     """
-    loc = ' '.join(str(location or '').split())
-    if not loc or not grn_item_id:
+    if location is None or not grn_item_id:
         return
+    loc = ' '.join(str(location).split())
     try:
         cursor.execute("UPDATE grn_item SET location = %s WHERE grn_item_id = %s",
                        (loc[:100], grn_item_id))
@@ -2034,14 +2187,14 @@ def vendors_for_picker(cursor):
     """
     if 'currency_id' in vendor_columns(cursor):
         sql = """SELECT v.vendor_id, v.short_name, v.full_name,
-                        v.currency_id, c.curr_code
+                        v.currency_id, c.curr_code""" + vendor_select(cursor) + """
                    FROM vendor v
                    LEFT JOIN currency c ON c.curr_id = v.currency_id
                   WHERE v.is_deleted = 0
                   ORDER BY v.short_name"""
     else:
         sql = """SELECT vendor_id, short_name, full_name,
-                        NULL AS currency_id, NULL AS curr_code
+                        NULL AS currency_id, NULL AS curr_code""" + vendor_select(cursor, 'vendor') + """
                    FROM vendor
                   WHERE is_deleted = 0
                   ORDER BY short_name"""
@@ -2210,6 +2363,7 @@ def purchase_order_add():
         po_number = request.form['po_number']
         vendor_input = (request.form.get('vendor_id') or '').strip()
         vendor_id = None
+        vendor_created = False
 
         if vendor_input:
             if vendor_input.isdigit():
@@ -2235,6 +2389,7 @@ def purchase_order_add():
                         VALUES (%s, %s, %s, 0)
                     """, (short_name, full_name, gst_dummy))
                     vendor_id = cursor.lastrowid
+                    vendor_created = True
 
         date_raised = request.form.get('date_raised') or None
         remarks = request.form.get('remarks') or None
@@ -2294,12 +2449,22 @@ def purchase_order_add():
         # line is complete may have changed even though no receipt did.
         refresh_po_status(cursor, po_id)
 
+        # The vendor details as typed on this PO. A vendor created just now
+        # from a typed name has nothing else on record, so it takes them too.
+        pv_notes, pv_warnings = save_po_vendor(
+            cursor, po_id, vendor_id, read_po_vendor_form(request.form),
+            update_master=vendor_created or request.form.get('pv_update_master') == '1')
+
         db.commit()
         cursor.close()
         db.close()
         
         formatted_po = format_po_number(int(po_number), date_raised, po_version_number)
         flash(f'Purchase Order {formatted_po} created successfully.', 'success')
+        for note in pv_notes:
+            flash(note, 'success')
+        for note in pv_warnings:
+            flash(note, 'warning')
         if missing_hsn:
             flash(no_hsn_note(missing_hsn), 'warning')
         return redirect(url_for('purchase_order_list'))
@@ -2509,7 +2674,7 @@ def purchase_order_detail(po_id):
                       FROM purchase_order po
                       JOIN vendor v ON po.vendor_id = v.vendor_id
                       WHERE po.po_id = %s""", (po_id,))
-    po = fill_vendor_fields(cursor.fetchone())
+    po = fill_vendor_fields(apply_po_vendor_copy(cursor.fetchone()))
     if not po:
         cursor.close()
         db.close()
@@ -2598,7 +2763,7 @@ def purchase_order_po_pdf(po_id):
                       FROM purchase_order po
                       JOIN vendor v ON po.vendor_id = v.vendor_id
                       WHERE po.po_id = %s""", (po_id,))
-    po = fill_vendor_fields(cursor.fetchone())
+    po = fill_vendor_fields(apply_po_vendor_copy(cursor.fetchone()))
     if not po:
         cursor.close()
         db.close()
@@ -2789,16 +2954,25 @@ def purchase_order_edit(po_id):
         # line is complete may have changed even though no receipt did.
         refresh_po_status(cursor, po_id)
 
+        pv_notes, pv_warnings = save_po_vendor(
+            cursor, po_id, vendor_id, read_po_vendor_form(request.form),
+            update_master=request.form.get('pv_update_master') == '1')
+
         db.commit()
         cursor.close()
         db.close()
         
         formatted_po = format_po_number(po['po_number'], date_raised, po_version_number)
         flash(f'Purchase Order {formatted_po} updated successfully.', 'success')
+        for note in pv_notes:
+            flash(note, 'success')
+        for note in pv_warnings:
+            flash(note, 'warning')
         return redirect(url_for('purchase_order_detail', po_id=po_id))
 
     # GET route: query lists
     vendors = vendors_for_picker(cursor)
+    pv = po_card_values(cursor, po)          # before the cursor is closed below
     
     cursor.execute("SELECT item_id, item_code, `desc`, unit_id FROM items WHERE is_deleted=0 ORDER BY item_code")
     items = cursor.fetchall()
@@ -2831,7 +3005,7 @@ def purchase_order_edit(po_id):
     cursor.close()
     db.close()
 
-    return render_template('purchase_order_edit.html', po=po, vendors=vendors, items=items, units=units, po_items=po_items, is_amend=is_amend, vendor_items=vendor_items, hsns=hsns, currencies=currencies)
+    return render_template('purchase_order_edit.html', po=po, vendors=vendors, items=items, units=units, po_items=po_items, is_amend=is_amend, vendor_items=vendor_items, hsns=hsns, currencies=currencies, pv=pv, pv_saved=po.get('po_vendor_name') is not None)
 
 
 # ─── PURCHASE ORDER ACTION: LOCK ────────────────────────
@@ -4262,6 +4436,7 @@ def grn_add_purchase():
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
 
         # Cannot receive more than the PO still has outstanding. The form also
         # caps each box, but that is a browser-side check a user can bypass, so
@@ -4367,7 +4542,7 @@ def grn_add_purchase():
                 continue
             qty_r = float(qty_received[i] or 0)
             rem = line_remarks[i] if i < len(line_remarks) else ''
-            loc = line_locations[i] if i < len(line_locations) else ''
+            loc = grn_line_location(line_locations, line_was, i)
             cursor.execute("""
                 INSERT INTO grn_item (grn_id, item_id, qty_received, qty_rejected, qty_accepted, posted_qty_accepted, qc_status, remarks, created_at)
                 VALUES (%s, %s, %s, 0, 0, 0, 'Pending', %s, NOW())
@@ -4428,6 +4603,7 @@ def grn_add_internal_return():
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
 
         for i, item_id in enumerate(item_ids):
             if not item_id:
@@ -4444,7 +4620,7 @@ def grn_add_internal_return():
             # a receipt with no location is still a receipt, and refusing
             # it would only push the stock somewhere untracked.
             set_grn_item_location(cursor, new_line_id,
-                                  line_locations[i] if i < len(line_locations) else '')
+                                  grn_line_location(line_locations, line_was, i))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -4502,6 +4678,7 @@ def grn_add_wo_return():
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
 
         for i, item_id in enumerate(item_ids):
             if not item_id:
@@ -4518,7 +4695,7 @@ def grn_add_wo_return():
             # a receipt with no location is still a receipt, and refusing
             # it would only push the stock somewhere untracked.
             set_grn_item_location(cursor, new_line_id,
-                                  line_locations[i] if i < len(line_locations) else '')
+                                  grn_line_location(line_locations, line_was, i))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -4598,7 +4775,8 @@ def grn_add_work_order_return():
             new_line_id = cursor.lastrowid
             stamp_grn_item_unit(cursor, new_line_id, item_id)
             set_grn_item_location(cursor, new_line_id,
-                                  request.form.get('location', ''))
+                                  grn_line_location([request.form.get('location', '')],
+                                                    [request.form.get('loc_was', '')], 0))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -4638,7 +4816,9 @@ def api_wo_items(wo_id):
         return jsonify({'success': False, 'message': 'Work Order not found'})
 
     cursor.execute("""
-        SELECT woi.*, i.item_code, i.`desc` AS item_desc, i.mpn, u.unit_short_name AS unit
+        SELECT woi.*, i.item_code, i.`desc` AS item_desc, i.mpn, u.unit_short_name AS unit,
+               (SELECT s.store_location FROM storage s WHERE s.item_id = i.item_id
+                 ORDER BY s.store_id LIMIT 1) AS store_location
         FROM work_order_item woi
         JOIN items i ON woi.item_id = i.item_id
         LEFT JOIN units u ON i.unit_id = u.unit_id
@@ -4698,6 +4878,7 @@ def grn_add_online_purchase():
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
 
         for i, item_id in enumerate(item_ids):
             if not item_id:
@@ -4714,7 +4895,7 @@ def grn_add_online_purchase():
             # a receipt with no location is still a receipt, and refusing
             # it would only push the stock somewhere untracked.
             set_grn_item_location(cursor, new_line_id,
-                                  line_locations[i] if i < len(line_locations) else '')
+                                  grn_line_location(line_locations, line_was, i))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -4809,6 +4990,7 @@ def grn_add_any_type():
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
 
         for i, item_id in enumerate(item_ids):
             if not item_id:
@@ -4825,7 +5007,7 @@ def grn_add_any_type():
             # a receipt with no location is still a receipt, and refusing
             # it would only push the stock somewhere untracked.
             set_grn_item_location(cursor, new_line_id,
-                                  line_locations[i] if i < len(line_locations) else '')
+                                  grn_line_location(line_locations, line_was, i))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -4895,6 +5077,7 @@ def grn_convert(grn_id):
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
 
         for i, item_id in enumerate(item_ids):
             if not item_id:
@@ -4911,7 +5094,7 @@ def grn_convert(grn_id):
             # a receipt with no location is still a receipt, and refusing
             # it would only push the stock somewhere untracked.
             set_grn_item_location(cursor, new_line_id,
-                                  line_locations[i] if i < len(line_locations) else '')
+                                  grn_line_location(line_locations, line_was, i))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -5022,6 +5205,7 @@ def grn_add_other():
         qty_received = request.form.getlist('qty_received[]')
         line_remarks = request.form.getlist('line_remarks[]')
         line_locations = request.form.getlist('location[]')
+        line_was = request.form.getlist('loc_was[]')
         
         for i, item_id in enumerate(item_ids):
             if not item_id:
@@ -5038,7 +5222,7 @@ def grn_add_other():
             # a receipt with no location is still a receipt, and refusing
             # it would only push the stock somewhere untracked.
             set_grn_item_location(cursor, new_line_id,
-                                  line_locations[i] if i < len(line_locations) else '')
+                                  grn_line_location(line_locations, line_was, i))
 
         # What has arrived is now part of what the PO reads as its status.
         refresh_po_status_for_grn(cursor, grn_id)
@@ -5690,12 +5874,13 @@ def grn_qc(grn_id):
                         # receipt named one. Without this the goods arrive at the
                         # new rack while the record still says the old one, which
                         # is worse than never having asked.
-                        if loc:
+                        # loc '' is a location deliberately cleared on the GRN.
+                        if loc is not None and delta > 0:
                             cursor.execute("""UPDATE storage
                                                  SET physical_availability = physical_availability + %s,
                                                      store_location = %s
                                                WHERE store_id = %s""",
-                                           (delta, loc, s_row['store_id']))
+                                           (delta, ' '.join(loc.split()), s_row['store_id']))
                         else:
                             cursor.execute("UPDATE storage SET physical_availability = physical_availability + %s WHERE store_id = %s", (delta, s_row['store_id']))
                     else:
@@ -7951,6 +8136,21 @@ def _storage_rows(cursor, search='', stock='all'):
     cursor.execute(query, params)
     storages = cursor.fetchall()
 
+    # The latest direct edit of each item, shown beside its quantity.
+    try:
+        if storage_adjustments_ready(cursor):
+            cursor.execute("""SELECT a.item_id, a.remarks, a.adjusted_at, a.adjusted_by,
+                                     a.qty_change, a.old_location, a.new_location
+                                FROM storage_adjustment a
+                                JOIN (SELECT item_id, MAX(adj_id) AS last_id
+                                        FROM storage_adjustment GROUP BY item_id) l
+                                  ON l.last_id = a.adj_id""")
+            last = {int(r['item_id']): r for r in cursor.fetchall()}
+            for s in storages:
+                s['last_adj'] = last.get(int(s['item_id']))
+    except Exception as e:
+        app.logger.error("Could not read stock adjustments: %s", e)
+
     # ─── AVAILABILITY, IN ONE PASS ──────────────────────────────
     #
     # This used to call get_item_stock() once per row. That helper runs three
@@ -8053,6 +8253,9 @@ def storage_export():
         ('physical_availability',  'Physical Availability', 20),
         ('blocked',                'Blocked',      12),
         ('currently_available',    'Currently Available', 19),
+        ('last_adj_on',            'Last Adjusted On', 17),
+        ('last_adj_by',            'Adjusted By',  16),
+        ('last_adj_remarks',       'Adjustment Remark', 40),
     ]
     numeric = {'physical_availability', 'blocked', 'currently_available'}
 
@@ -8073,6 +8276,10 @@ def storage_export():
         avail = float(r.get('currently_available') or 0)
         r = dict(r)
         r['blocked'] = round(held - avail, QTY_DP) if held > avail else 0
+        adj = r.get('last_adj') or {}
+        r['last_adj_on'] = adj.get('adjusted_at')
+        r['last_adj_by'] = adj.get('adjusted_by')
+        r['last_adj_remarks'] = adj.get('remarks')
         ws.append([r.get(key) for key, _, _ in cols])
 
     last = ws.max_row
@@ -8361,6 +8568,32 @@ def _storage_add_form(cursor, db, form):
 
 
 # ─── API ITEM STORAGE LOCATION ─────────────────────────
+@app.route('/api/item-location')
+def api_item_location():
+    """Where an item is kept now, for the GRN forms to show as the default.
+    Takes ?item_id= or ?code=. 'location' is '' when it has none."""
+    item_id = (request.args.get('item_id') or '').strip()
+    code = (request.args.get('code') or '').strip()
+    db = get_db()
+    cursor = db.cursor(dictionary=True)
+    try:
+        if not item_id and code:
+            cursor.execute("SELECT item_id FROM items WHERE item_code = %s AND is_deleted = 0 LIMIT 1", (code,))
+            row = cursor.fetchone()
+            item_id = row['item_id'] if row else ''
+        if not str(item_id).isdigit():
+            return jsonify({'found': False, 'location': '', 'in_stock': None})
+        cursor.execute("""SELECT store_location, physical_availability FROM storage
+                           WHERE item_id = %s ORDER BY store_id LIMIT 1""", (int(item_id),))
+        row = cursor.fetchone()
+        return jsonify({'found': bool(row),
+                        'location': ((row['store_location'] or '').strip() if row else ''),
+                        'in_stock': (float(row['physical_availability'] or 0) if row else None)})
+    finally:
+        cursor.close()
+        db.close()
+
+
 @app.route('/api/item-storage-location/<int:item_id>')
 def api_item_storage_location(item_id):
     db = get_db()
@@ -8399,25 +8632,114 @@ def api_item_storage_location(item_id):
         'mpn': mpn_shown
     })
 
+# ─── STOCK ADJUSTMENT LOG ───────────────────────────────
+STORAGE_ADJUSTMENT_DDL = """CREATE TABLE IF NOT EXISTS storage_adjustment (
+    adj_id        INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    store_id      INT NULL,
+    item_id       INT UNSIGNED NOT NULL,
+    old_qty       DECIMAL(14,6) NULL,
+    new_qty       DECIMAL(14,6) NULL,
+    qty_change    DECIMAL(14,6) NULL,
+    old_location  VARCHAR(100) NULL,
+    new_location  VARCHAR(100) NULL,
+    remarks       TEXT NOT NULL,
+    adjusted_by   VARCHAR(100) NULL,
+    adjusted_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (adj_id),
+    KEY idx_adj_item (item_id, adjusted_at),
+    KEY idx_adj_store (store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+
+def storage_adjustments_ready(cursor):
+    """True when the log table exists (it is created on start-up)."""
+    cursor.execute("""SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.TABLES
+                       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'storage_adjustment'""")
+    return bool((cursor.fetchone() or {}).get('n'))
+
+
 # ─── STORAGE EDIT ───────────────────────────────────────
 @app.route('/storage/<int:store_id>/edit', methods=['GET', 'POST'])
 def storage_edit(store_id):
     db = get_db()
     cursor = db.cursor(dictionary=True)
+    form_values = None
     if request.method == 'POST':
         item_id = request.form['item_id']
         # Optional, like everywhere else a location is asked for: blank is
         # stored as blank rather than an invented 'Main Store'.
         store_location = ' '.join((request.form.get('store_location') or '').split())
-        physical_availability = request.form.get('physical_availability', 0)
-        cursor.execute("""UPDATE storage SET item_id=%s, store_location=%s, physical_availability=%s
-                          WHERE store_id=%s""",
-                       (item_id, store_location, physical_availability, store_id))
-        db.commit()
-        cursor.close()
-        db.close()
-        flash('Storage entry updated successfully.', 'success')
-        return redirect(url_for('storage_list'))
+        raw_qty = (request.form.get('physical_availability') or '0').strip()
+        remarks = (request.form.get('adjust_remarks') or '').strip()
+        form_values = {'item_id': item_id, 'store_location': store_location,
+                       'physical_availability': raw_qty, 'adjust_remarks': remarks}
+
+        cursor.execute("""SELECT s.item_id, s.store_location, s.physical_availability, i.item_code
+                            FROM storage s LEFT JOIN items i ON i.item_id = s.item_id
+                           WHERE s.store_id = %s""", (store_id,))
+        before = cursor.fetchone()
+        if not before:
+            cursor.close()
+            db.close()
+            return "Storage entry not found", 404
+        try:
+            new_qty = round(float(raw_qty), QTY_DP)
+            if new_qty < 0:
+                raise ValueError
+        except ValueError:
+            new_qty = None
+
+        old_qty = round(float(before['physical_availability'] or 0), QTY_DP)
+        old_loc = ' '.join((before['store_location'] or '').split())
+        changed = (new_qty is not None and
+                   (new_qty != old_qty or store_location != old_loc
+                    or str(item_id) != str(before['item_id'])))
+        problem = None
+        if new_qty is None:
+            problem = "Enter the quantity as a number, 0 or more."
+        elif changed and not remarks:
+            # Every direct change to stock says why. GRNs and issues carry
+            # their own paperwork; an edit here has nothing else.
+            problem = "Add a remark saying why the stock is being changed."
+        if problem:
+            flash(problem, 'error')
+        else:
+            if changed:
+                cursor.execute("""UPDATE storage SET item_id=%s, store_location=%s, physical_availability=%s
+                                  WHERE store_id=%s""",
+                               (item_id, store_location, new_qty, store_id))
+                logged = False
+                try:
+                    if storage_adjustments_ready(cursor):
+                        cursor.execute("""INSERT INTO storage_adjustment
+                                            (store_id, item_id, old_qty, new_qty, qty_change,
+                                             old_location, new_location, remarks, adjusted_by)
+                                          VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                       (store_id, item_id, old_qty, new_qty,
+                                        round(new_qty - old_qty, QTY_DP),
+                                        old_loc, store_location, remarks[:2000],
+                                        session.get('full_name') or session.get('username')))
+                        logged = True
+                except Exception as e:
+                    app.logger.error("Could not record stock adjustment: %s", e)
+                db.commit()
+                diff = round(new_qty - old_qty, QTY_DP)
+                what = []
+                if diff:
+                    what.append(f"quantity {fmt_qty(old_qty)} → {fmt_qty(new_qty)}")
+                if store_location != old_loc:
+                    what.append(f"location '{old_loc or '—'}' → '{store_location or '—'}'")
+                flash(f"{before['item_code'] or 'Item'} updated" +
+                      (": " + ", ".join(what) if what else "") + ".", 'success')
+                if not logged:
+                    flash("The change is saved, but the remark could not be recorded: the "
+                          "stock adjustment history is not set up on this database yet. "
+                          "Restart the app once, or see tribi_errors.log.", 'warning')
+            else:
+                flash('Nothing was changed.', 'info')
+            cursor.close()
+            db.close()
+            return redirect(url_for('storage_list'))
 
     cursor.execute("""SELECT s.*, i.item_code 
                       FROM storage s
@@ -8430,9 +8752,24 @@ def storage_edit(store_id):
         return "Storage entry not found", 404
     cursor.execute("SELECT item_id, item_code, `desc` as item_desc FROM items WHERE is_deleted=0 ORDER BY item_code")
     items = cursor.fetchall()
+    history = []
+    try:
+        if storage_adjustments_ready(cursor):
+            cursor.execute("""SELECT * FROM storage_adjustment
+                               WHERE item_id = %s OR store_id = %s
+                               ORDER BY adjusted_at DESC, adj_id DESC LIMIT 50""",
+                           (storage['item_id'], store_id))
+            history = cursor.fetchall()
+    except Exception as e:
+        app.logger.error("Could not read stock adjustments: %s", e)
     cursor.close()
     db.close()
-    return render_template('storage_edit.html', storage=storage, items=items)
+    if form_values:                       # show what was typed after a refusal
+        storage = dict(storage, **{k: v for k, v in form_values.items()
+                                   if k in ('store_location', 'physical_availability')})
+    return render_template('storage_edit.html', storage=storage, items=items,
+                           history=history,
+                           adjust_remarks=(form_values or {}).get('adjust_remarks', ''))
 
 # ─── STORAGE DELETE ─────────────────────────────────────
 @app.route('/storage/<int:store_id>/delete', methods=['POST'])
@@ -8940,6 +9277,32 @@ def ensure_schema_columns():
                 # database account is allowed to ALTER this table.
                 app.logger.error("Could not widen po_items.unit_price to %s places: %s",
                                  PRICE_DP, e)
+
+        # The vendor's details as they stand on each PO. Before this a PO
+        # printed whatever the vendor master said today, so editing a vendor
+        # silently rewrote every old PO, and a one-off address for one order
+        # could not be given at all. NULL on every existing PO means "never
+        # captured", and those keep reading the vendor master as before.
+        cursor.execute("""SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+                          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'purchase_order'""")
+        po_cols = {r['COLUMN_NAME'] for r in cursor.fetchall()}
+        for col, sql_type in PO_VENDOR_COLUMNS:
+            if col in po_cols:
+                continue
+            try:
+                cursor.execute(f"ALTER TABLE purchase_order ADD COLUMN {col} {sql_type} NULL DEFAULT NULL")
+                conn.commit()
+                print(f"Added {col} to purchase_order.")
+            except Exception as e:
+                app.logger.error("Could not add purchase_order.%s: %s", col, e)
+
+        # One row per direct stock edit (Storage -> Edit): what changed, why,
+        # who, when. Adds rows only; nothing else reads or changes it.
+        try:
+            cursor.execute(STORAGE_ADJUSTMENT_DDL)
+            conn.commit()
+        except Exception as e:
+            app.logger.error("Could not create storage_adjustment: %s", e)
 
         cursor.close()
         conn.close()

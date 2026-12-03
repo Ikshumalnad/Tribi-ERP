@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% include "_grn_location.html" %}
 <datalist id="known_locations">
     {% for l in (locations or []) %}<option value="{{ l }}">{% endfor %}
 </datalist>
@@ -117,12 +118,14 @@
                                        style="width: 100%; font-weight: 700; color: #0f172a;">
                             </td>
                             <td>
+                                <input type="hidden" name="loc_was" class="loc-was" value="">
                                 <input type="text"
                                        name="location"
-                                       class="input-field"
+                                       class="input-field loc-input"
                                        list="known_locations"
                                        placeholder="Rack / bin (optional)"
                                        style="width: 100%; box-sizing: border-box;">
+                                <div class="loc-note"></div>
                             </td>
                             <td>
                                 <input type="text" 
@@ -161,6 +164,7 @@ function loadWoBomDetails(woId) {
     const bomDesc = opt.getAttribute('data-bomdesc') || '';
 
     document.getElementById('hidden_bom_code').value = bomCode || ('BOM-' + woId);
+    { const locRow = document.querySelector('.loc-input').closest('tr'); grnLocSync(locRow, bomCode ? { code: bomCode } : null); }
     document.getElementById('display_bom_code').innerText = bomCode || ('BOM-' + woId);
 
     document.getElementById('hidden_bom_desc').value = bomDesc || 'BOM Assembly';
