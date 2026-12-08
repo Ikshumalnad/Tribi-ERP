@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.j'
+APP_VERSION = '1.1.k'
 
 # Decimal places kept on every quantity.
 #
@@ -2807,7 +2807,7 @@ def purchase_order_po_pdf(po_id):
     hide_signature = (mode == 'review')
 
     # Hide signature if PO is not Approved and they are not in the approve preview mode
-    if po.get('po_status') not in ('Approved', SHORT_CLOSED_STATUS) and mode != 'approve':
+    if po.get('po_status') not in PO_APPROVED_FAMILY + (SHORT_CLOSED_STATUS,) and mode != 'approve':
         hide_signature = True
 
     # Override approved_by and approved_date dynamically for approval preview if not approved in DB yet
@@ -3113,7 +3113,7 @@ def purchase_order_cancel(po_id):
         db.close()
         flash("This Purchase Order is already cancelled.", "error")
         return redirect(url_for('purchase_order_detail', po_id=po_id))
-    if status in ('Approved', SHORT_CLOSED_STATUS):
+    if status in PO_APPROVED_FAMILY + (SHORT_CLOSED_STATUS,):
         cursor.close()
         db.close()
         flash("An approved Purchase Order cannot be cancelled — use Short Close instead.",
@@ -3143,8 +3143,8 @@ def purchase_order_cancel(po_id):
 # ─── PURCHASE ORDER ACTION: SHORT CLOSE ─────────────────
 # Uses existing columns only — po_status carries the state (it is a VARCHAR,
 # not an ENUM, so no new value needs a schema change), and the cancel_* trio
-# records why, who and when. Because the GRN form already filters on
-# po_status = 'Approved', a short-closed PO drops out of it automatically.
+# records why, who and when. The GRN form lists only POs that are Approved or
+# Partially Received, so a short-closed PO drops out of it automatically.
 @app.route('/purchase-order/<int:po_id>/short-close', methods=['POST'])
 def purchase_order_short_close(po_id):
     """Ends an approved PO with less than the ordered quantity received.
@@ -3179,7 +3179,12 @@ def purchase_order_short_close(po_id):
         flash("This Purchase Order is already short closed.", "error")
         return redirect(url_for('purchase_order_detail', po_id=po_id))
 
-    if po['po_status'] != 'Approved':
+    if po['po_status'] == 'Received':
+        cursor.close()
+        db.close()
+        flash("This Purchase Order has been received in full, so there is nothing left to short close.", "error")
+        return redirect(url_for('purchase_order_detail', po_id=po_id))
+    if po['po_status'] not in PO_RECEIVABLE_STATUSES:
         cursor.close()
         db.close()
         flash("Only an approved Purchase Order can be short closed.", "error")
@@ -3236,6 +3241,8 @@ def purchase_order_reopen(po_id):
                       SET po_status = 'Approved', cancel_type = NULL,
                           cancelled_by = NULL, cancelled_at = NULL
                       WHERE po_id = %s""", (po_id,))
+    # Goods may have arrived before it was short closed.
+    refresh_po_status(cursor, po_id)
     db.commit()
     cursor.close()
     db.close()
@@ -4569,7 +4576,7 @@ def grn_add_purchase():
                v.short_name AS vendor_short_name, v.full_name AS vendor_full_name
         FROM purchase_order po
         LEFT JOIN vendor v ON po.vendor_id = v.vendor_id
-        WHERE po.po_status = 'Approved'
+        WHERE po.po_status IN ('Approved', 'Partially Received')
         ORDER BY po.po_id DESC
     """)
     purchase_orders = cursor.fetchall()
@@ -5123,7 +5130,7 @@ def grn_convert(grn_id):
                    v.short_name AS vendor_short_name, v.full_name AS vendor_full_name
             FROM purchase_order po
             LEFT JOIN vendor v ON po.vendor_id = v.vendor_id
-            WHERE po.po_status = 'Approved'
+            WHERE po.po_status IN ('Approved', 'Partially Received')
             ORDER BY po.po_id DESC
         """)
         purchase_orders = cursor.fetchall()
@@ -5509,6 +5516,17 @@ def grn_detail(grn_id):
 # Cancelled, Short Closed and Closed are decisions somebody made and are left
 # exactly as they are.
 _PO_AUTO_STATUSES = ('Approved', 'Partially Received', 'Received')
+
+# Since PO status became automatic, "approved" is no longer one value: an
+# approved PO moves on to Partially Received and Received as GRNs come in.
+# Every check that used to say po_status == 'Approved' meant one of these:
+#   PO_APPROVED_FAMILY       approved, whatever has arrived since
+#   PO_RECEIVABLE_STATUSES   approved and still expecting goods -- a GRN can
+#                            be raised against it, as many times as needed
+PO_APPROVED_FAMILY = _PO_AUTO_STATUSES
+PO_RECEIVABLE_STATUSES = ('Approved', 'Partially Received')
+app.jinja_env.globals['PO_APPROVED_FAMILY'] = PO_APPROVED_FAMILY
+app.jinja_env.globals['PO_RECEIVABLE_STATUSES'] = PO_RECEIVABLE_STATUSES
 
 
 def refresh_po_status(cursor, po_id):

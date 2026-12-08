@@ -26,6 +26,9 @@
             <option value="Open" {% if status_filter == 'Open' %}selected{% endif %}>Open</option>
             <option value="Reviewed" {% if status_filter == 'Reviewed' %}selected{% endif %}>Reviewed</option>
             <option value="Approved" {% if status_filter == 'Approved' %}selected{% endif %}>Approved</option>
+            <option value="Partially Received" {% if status_filter == 'Partially Received' %}selected{% endif %}>Partially Received</option>
+            <option value="Received" {% if status_filter == 'Received' %}selected{% endif %}>Received</option>
+            <option value="Short Closed" {% if status_filter == 'Short Closed' %}selected{% endif %}>Short Closed</option>
             <option value="Cancelled" {% if status_filter == 'Cancelled' %}selected{% endif %}>Cancelled</option>
             <option value="Closed" {% if status_filter == 'Closed' %}selected{% endif %}>Closed</option>
         </select>
@@ -97,7 +100,7 @@
                         {% endif %}
                     {% else %}
                         {% set ver_num = (po.po_version_number | float | int) if po.po_version_number else 0 %}
-                        {% if po.po_status == 'Approved' or ver_num > 0 %}
+                        {% if po.po_status in PO_APPROVED_FAMILY or ver_num > 0 %}
                             <a href="/purchase-order/{{ po.po_id }}/edit" class="btn btn-warning" style="font-size:12px; padding:4px 10px; margin-left: 4px; text-decoration: none;">Amend</a>
                         {% else %}
                             <a href="/purchase-order/{{ po.po_id }}/edit" class="btn btn-warning" style="font-size:12px; padding:4px 10px; margin-left: 4px; text-decoration: none; background-color: #3182ce; border-color: #3182ce;">Modify</a>
@@ -105,7 +108,7 @@
                     {% endif %}
 
                     <!-- Approve button -->
-                    {% if po.po_status == 'Approved' %}
+                    {% if po.po_status in PO_APPROVED_FAMILY %}
                         <button type="button" class="btn btn-success" disabled style="font-size:12px; padding:4px 10px; margin-left: 4px; opacity: 0.65; cursor: not-allowed;">Approved</button>
                     {% else %}
                         {% if not po.is_locked %}

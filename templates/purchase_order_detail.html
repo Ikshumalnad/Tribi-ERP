@@ -31,7 +31,7 @@
             {% endif %}
         {% else %}
             {% set ver_num = (po.po_version_number | float | int) if po.po_version_number else 0 %}
-            {% if po.po_status == 'Approved' or ver_num > 0 %}
+            {% if po.po_status in PO_APPROVED_FAMILY or ver_num > 0 %}
                 <a href="/purchase-order/{{ po.po_id }}/edit" class="btn btn-warning" style="text-decoration: none;">Amend</a>
             {% else %}
                 <a href="/purchase-order/{{ po.po_id }}/edit" class="btn btn-warning" style="text-decoration: none; background-color: #3182ce; border-color: #3182ce;">Modify</a>
@@ -39,7 +39,7 @@
         {% endif %}
 
         <!-- Approve button -->
-        {% if po.po_status == 'Approved' %}
+        {% if po.po_status in PO_APPROVED_FAMILY %}
             <button type="button" class="btn btn-success" disabled style="opacity: 0.65; cursor: not-allowed;">Approved</button>
         {% else %}
             {% if not po.is_locked %}
@@ -53,7 +53,7 @@
             {% endif %}
         {% endif %}
         
-        {% if session.get('role') in ['admin', 'approver'] and po.po_status not in ['Approved', 'Short Closed', 'Cancelled'] %}
+        {% if session.get('role') in ['admin', 'approver'] and po.po_status not in PO_APPROVED_FAMILY and po.po_status not in ['Short Closed', 'Cancelled'] %}
             <button type="button" class="btn btn-danger" onclick="openCancelModal()">Cancel PO</button>
         {% endif %}
 
@@ -63,7 +63,7 @@
                       onsubmit="return confirm('Reopen this Purchase Order? It will be selectable for GRNs again.');">
                     <button type="submit" class="btn btn-warning">Reopen</button>
                 </form>
-            {% elif po.po_status == 'Approved' %}
+            {% elif po.po_status in PO_RECEIVABLE_STATUSES %}
                 <button type="button" class="btn btn-danger" onclick="openShortCloseModal()">Short Close</button>
             {% endif %}
         {% endif %}
@@ -98,7 +98,7 @@
             </div>
             <div>
                 <div style="font-size:11px; color:#888; text-transform:uppercase; letter-spacing:0.5px;">Status</div>
-                <span class="badge {% if po.po_status == 'Draft' %}badge-reopened{% elif po.po_status == 'Open' %}badge-open{% elif po.po_status == 'Reviewed' %}badge-inprogress{% elif po.po_status == 'Approved' %}badge-active{% elif po.po_status == 'Cancelled' %}badge-cancelled{% elif po.po_status == 'Short Closed' %}badge-inprogress{% elif po.po_status == 'Closed' %}badge-closed{% else %}badge-open{% endif %}">
+                <span class="badge {% if po.po_status == 'Draft' %}badge-reopened{% elif po.po_status == 'Open' %}badge-open{% elif po.po_status == 'Reviewed' %}badge-inprogress{% elif po.po_status == 'Approved' %}badge-active{% elif po.po_status == 'Partially Received' %}badge-inprogress{% elif po.po_status == 'Received' %}badge-active{% elif po.po_status == 'Cancelled' %}badge-cancelled{% elif po.po_status == 'Short Closed' %}badge-inprogress{% elif po.po_status == 'Closed' %}badge-closed{% else %}badge-open{% endif %}">
                     {{ po.po_status or 'Open' }}
                 </span>
             </div>

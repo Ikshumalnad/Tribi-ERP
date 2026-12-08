@@ -30,7 +30,7 @@
             
             <div class="form-group" style="margin-bottom: 0; position: relative;">
                 <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 6px;">
-                    Type or Select Approved Purchase Order <span style="color:red;">*</span>
+                    Type or Select a Purchase Order <span style="color:red;">*</span>
                 </label>
                 <div style="position: relative;">
                     <input type="text" id="po_search_input" class="input-field" placeholder="Type PO number or vendor name to search..." 
@@ -46,11 +46,11 @@
                                  onclick="selectPoOption(this)"
                                  style="padding: 10px 14px; font-size: 13px; cursor: pointer; border-bottom: 1px solid #f1f5f9; color: #1e293b; display: flex; justify-content: space-between; align-items: center;">
                                 <span><strong>PO #{{ po.po_number }}</strong> <span style="color: #64748b;">(v{{ po.po_version_number or '1.0' }})</span> — {{ po.vendor_short_name or po.vendor_full_name or 'No Vendor' }}</span>
-                                <span class="badge badge-active" style="font-size: 10px; padding: 2px 8px; margin-left: 8px;">Approved</span>
+                                <span class="badge {{ 'badge-inprogress' if po.po_status == 'Partially Received' else 'badge-active' }}" style="font-size: 10px; padding: 2px 8px; margin-left: 8px;">{{ po.po_status }}</span>
                             </div>
                             {% endfor %}
                         {% else %}
-                            <div style="padding: 14px; color: #888; font-size: 13px; text-align: center;">No Approved Purchase Orders found.</div>
+                            <div style="padding: 14px; color: #888; font-size: 13px; text-align: center;">No purchase orders are waiting for goods. A PO appears here once it is approved, and stays until it is received in full or short closed.</div>
                         {% endif %}
                     </div>
                 </div>
