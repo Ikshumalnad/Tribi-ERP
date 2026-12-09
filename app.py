@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.k'
+APP_VERSION = '1.1.m'
 
 # Decimal places kept on every quantity.
 #
@@ -2100,6 +2100,23 @@ def dashboard():
     )
 
 # ─── PURCHASE ORDER LIST ────────────────────────────────
+def person_names(cursor):
+    """Login name -> full name, for records that stored the login name.
+
+    POs raised before v1.1.l kept the username in raised_by. Nothing stored is
+    changed; the name is only swapped when shown. A value that is not a login
+    name (already a full name, or someone since removed) is shown as stored.
+    """
+    cursor.execute("SELECT username, full_name FROM users")
+    return {(r['username'] or '').strip().lower(): (r['full_name'] or '').strip()
+            for r in cursor.fetchall() if (r['full_name'] or '').strip()}
+
+
+def show_person(names, value):
+    v = (value or '').strip()
+    return names.get(v.lower(), v) if v else value
+
+
 @app.route('/purchase-order')
 def purchase_order_list():
     search = request.args.get('search', '')
@@ -2123,6 +2140,9 @@ def purchase_order_list():
     query += " ORDER BY po.po_id DESC"
     cursor.execute(query, params)
     purchase_orders = cursor.fetchall()
+    names = person_names(cursor)
+    for _po in purchase_orders:
+        _po['raised_by'] = show_person(names, _po.get('raised_by'))
 
     # Pass formatted PO numbers
     for po in purchase_orders:
@@ -2400,7 +2420,8 @@ def purchase_order_add():
         # New PO starts as version 0 and Draft status
         po_version_number = '0'
         po_status = 'Draft'
-        raised_by = session.get('username') or 'admin'
+        # The person's name, as Reviewed by and Approved by already record it.
+        raised_by = (session.get('full_name') or session.get('username') or 'admin')[:100]
 
         cursor.execute("""INSERT INTO purchase_order 
                          (po_number, po_version_number, vendor_id, date_raised, raised_by,
@@ -2675,6 +2696,10 @@ def purchase_order_detail(po_id):
                       JOIN vendor v ON po.vendor_id = v.vendor_id
                       WHERE po.po_id = %s""", (po_id,))
     po = fill_vendor_fields(apply_po_vendor_copy(cursor.fetchone()))
+    if po:
+        po['raised_by'] = show_person(person_names(cursor), po.get('raised_by'))
+        cursor.execute("SELECT COUNT(*) AS n FROM grn WHERE po_id = %s", (po_id,))
+        po['has_grns'] = bool((cursor.fetchone() or {}).get('n'))
     if not po:
         cursor.close()
         db.close()
@@ -2764,6 +2789,8 @@ def purchase_order_po_pdf(po_id):
                       JOIN vendor v ON po.vendor_id = v.vendor_id
                       WHERE po.po_id = %s""", (po_id,))
     po = fill_vendor_fields(apply_po_vendor_copy(cursor.fetchone()))
+    if po:
+        po['raised_by'] = show_person(person_names(cursor), po.get('raised_by'))
     if not po:
         cursor.close()
         db.close()
@@ -2859,14 +2886,10 @@ def purchase_order_edit(po_id):
         date_raised = request.form.get('date_raised') or None
         remarks = request.form.get('remarks') or None
         po_status = request.form.get('po_status') or 'Draft'
-        # A PO that has already taken delivery must not be dragged
-        # backwards by an amendment. How much has arrived is a reading of
-        # the GRNs, not something this form decides, so the stored value
-        # wins -- except for cancelling or short-closing, which are
-        # deliberate acts.
-        if ((po.get('po_status') or '') in ('Partially Received', 'Received')
-                and po_status not in ('Cancelled', SHORT_CLOSED_STATUS)):
-            po_status = po['po_status']
+        # An amended PO goes back through Lock -> Review -> Approve, whether
+        # or not goods have arrived against it -- the same rule for every
+        # approved PO. Nothing about the receipts is lost: approving it again
+        # works its status out from the GRNs (Partially Received / Received).
         
         reviewed_date = request.form.get('reviewed_date') or None
         reviewed_by = request.form.get('reviewed_by') or None
@@ -3069,6 +3092,11 @@ def purchase_order_approve(po_id):
         SET po_status = 'Approved', approved_date = %s, approved_by = %s
         WHERE po_id = %s
     """, (date.today(), approver, po_id))
+    # A PO approved again after an amendment may already have deliveries:
+    # read its status off the GRNs rather than leaving it at Approved.
+    dict_cursor = db.cursor(dictionary=True)
+    refresh_po_status(dict_cursor, po_id)
+    dict_cursor.close()
 
     db.commit()
     cursor.close()
@@ -3112,6 +3140,16 @@ def purchase_order_cancel(po_id):
         cursor.close()
         db.close()
         flash("This Purchase Order is already cancelled.", "error")
+        return redirect(url_for('purchase_order_detail', po_id=po_id))
+    cursor.execute("SELECT COUNT(*) AS n FROM grn WHERE po_id = %s", (po_id,))
+    has_grns = bool((cursor.fetchone() or {}).get('n'))
+    if has_grns and status not in PO_APPROVED_FAMILY + (SHORT_CLOSED_STATUS,):
+        # An amended PO is back in Draft, but goods have already been
+        # received against it: cancelling would orphan those GRNs.
+        cursor.close()
+        db.close()
+        flash("Goods have already been received against this Purchase Order, so it cannot be "
+              "cancelled. Approve it again and use Short Close to stop further deliveries.", "error")
         return redirect(url_for('purchase_order_detail', po_id=po_id))
     if status in PO_APPROVED_FAMILY + (SHORT_CLOSED_STATUS,):
         cursor.close()
