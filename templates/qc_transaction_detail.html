@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+    <h1>QC Transaction — {{ t.qc_no }}</h1>
+    <div style="display:flex; gap:10px;">
+        <a href="/qc-transactions" class="btn-outline">← All QC transactions</a>
+        {% if t.grn_id %}<a href="/grn/{{ t.grn_id }}/qc" class="btn-primary" style="background-color:#0d9488; border-color:#0d9488;">QC screen for {{ t.grn_no }}</a>{% endif %}
+    </div>
+</div>
+
+<div style="background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:20px 24px; margin-bottom:24px;">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:18px 24px;">
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">QC No</div><div style="font-size:14px; color:#0f172a;"><strong style="font-family:monospace;">{{ t.qc_no }}</strong></div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Type</div><div style="font-size:14px; color:#0f172a;">{% if t.kind == 'Correction' %}<span class="badge badge-inprogress">Correction</span>{% else %}<span class="badge badge-active">Inspection</span>{% endif %}</div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">GRN</div><div style="font-size:14px; color:#0f172a;">{% if t.grn_id %}<a href="/grn/{{ t.grn_id }}">{{ t.grn_no or '—' }}</a>{% else %}—{% endif %}</div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Vendor</div><div style="font-size:14px; color:#0f172a;">{{ t.vendor_name or '—' }}</div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Inspected by</div><div style="font-size:14px; color:#0f172a;">{{ t.inspected_by or '—' }}</div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Date &amp; time</div><div style="font-size:14px; color:#0f172a;">{{ t.inspected_at.strftime('%d-%m-%Y %I:%M %p') if t.inspected_at else '—' }}</div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Accepted in this transaction</div><div style="font-size:14px; color:#0f172a;">{{ t.total_accepted|qty }}</div></div>
+        <div><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Rejected in this transaction</div><div style="font-size:14px; color:#0f172a;">{{ t.total_rejected|qty }}</div></div>
+        {% if t.remarks %}<div style="grid-column:1 / -1;"><div style="font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px;">Remarks</div><div style="font-size:14px; color:#0f172a;">{{ t.remarks }}</div></div>{% endif %}
+    </div>
+</div>
+
+<div>
+    <h3 style="margin:0 0 10px;">Lines</h3>
+    <div class="table-wrapper">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Item Code</th>
+                <th>Description</th>
+                <th style="text-align:center;">Unit</th>
+                <th style="text-align:right;">Accepted</th>
+                <th style="text-align:right;">Rejected</th>
+                <th>Remarks</th>
+                <th style="text-align:right;" title="Where the GRN line stands today, after all QC transactions">Line today<div style="font-weight:400; font-size:10px; color:#64748b;">received / accepted / rejected</div></th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for l in t.lines %}
+            <tr>
+                <td><strong>{{ l.item_code }}</strong></td>
+                <td>{{ l.item_desc }}</td>
+                <td style="text-align:center;">{{ l.unit or '—' }}</td>
+                <td style="text-align:right; color:{{ '#b91c1c' if l.qty_accepted < 0 else '#047857' }};">{{ ('+' if l.qty_accepted > 0 else '') ~ (l.qty_accepted|qty) }}</td>
+                <td style="text-align:right; color:{{ '#047857' if l.qty_rejected < 0 else '#b91c1c' }};">{{ ('+' if l.qty_rejected > 0 else '') ~ (l.qty_rejected|qty) }}</td>
+                <td style="font-size:12px;">{{ l.remarks or '' }}</td>
+                <td style="text-align:right; font-size:12px; color:#475569;">
+                    {% if l.now %}{{ l.now.qty_received|qty }} / {{ (l.now.qty_accepted or 0)|qty }} / {{ (l.now.qty_rejected or 0)|qty }}
+                    {% if l.now.qc_status %}<div><span style="font-size:11px;">{{ l.now.qc_status }}</span></div>{% endif %}
+                    {% else %}<span style="color:#94a3b8;">line removed</span>{% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+{% endblock %}

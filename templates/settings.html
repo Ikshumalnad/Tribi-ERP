@@ -102,7 +102,7 @@
     </div>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px;">
-        {% for label, n in [('Purchase orders', numbering.po), ('GRNs', numbering.grn), ('Work orders', numbering.wo)] %}
+        {% for label, n in [('Purchase orders', numbering.po), ('GRNs', numbering.grn), ('Work orders', numbering.wo), ('QC transactions', numbering.qc)] %}
         <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px;">
             <div style="font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">{{ label }}</div>
             <table style="width:100%; font-size: 13px;">
@@ -359,6 +359,34 @@
                 <div id="wo_note" style="display:none; margin-top:6px; padding:6px 8px; background:#fffbeb; border:1px solid #fde68a; border-radius:4px; color:#92400e; font-size:12px;"></div>
             </div>
 
+            <!-- QC transactions -->
+            <div style="font-size:13px; font-weight:700; color:#1a2e4a; margin:22px 0 10px; padding-top:16px; border-top:1px solid #e2e8f0;">QC transactions</div>
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+                <div class="form-group" style="margin:0;">
+                    <label style="font-weight:600; font-size:13px;">Start {{ numbering.qc.year }} from</label>
+                    <input type="number" min="1" step="1" name="qc_start" id="qc_start" required
+                           value="{{ numbering.qc.start }}" class="input-field" style="width:100%;" oninput="numberingPreview()">
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label style="font-weight:600; font-size:13px;">Digits</label>
+                    <input type="number" min="1" max="8" step="1" name="qc_pad" id="qc_pad" required
+                           value="{{ numbering.qc.pad }}" class="input-field" style="width:100%;" oninput="numberingPreview()">
+                </div>
+            </div>
+            <div class="form-group" style="margin:12px 0 0;">
+                <label style="font-weight:600; font-size:13px;">Format</label>
+                <input type="text" name="qc_format" id="qc_format" required maxlength="40"
+                       value="{{ numbering.qc.format }}" class="input-field" style="width:100%; font-family:monospace;" oninput="numberingPreview()">
+            </div>
+            <div style="font-size:12px; color:#64748b; margin-top:6px;">
+                Numbering starts from exactly this number. Digits 1 means no padding — 2537 stays 2537. Each QC save gets the next number. Older QC transactions keep their numbers.
+            </div>
+            <div style="margin-top:8px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; font-size:13px;">
+                Next QC transaction will read: <strong id="qc_preview" style="font-family:monospace; font-size:14px;"></strong>
+                <div id="qc_problem" style="color:#b91c1c; font-size:12px; margin-top:4px;"></div>
+                <div id="qc_note" style="display:none; margin-top:6px; padding:6px 8px; background:#fffbeb; border:1px solid #fde68a; border-radius:4px; color:#92400e; font-size:12px;"></div>
+            </div>
+
             <!-- Placeholders -->
             <div style="margin-top:18px; font-size:12px; color:#475569; line-height:1.8; background:#fffbeb; border:1px solid #fde68a; border-radius:6px; padding:10px 12px;">
                 <strong>Placeholders</strong><br>
@@ -387,7 +415,10 @@ const NUMBERING = {{ {
             'taken': numbering.grn.taken, 'restarted': numbering.grn.restarted, 'series_by_format': true},
     'wo':  {'ctx': numbering.wo.ctx,  'tokens': numbering.tokens.wo,  'format': numbering.wo.format,
             'pad': numbering.wo.pad,  'start': numbering.wo.start,  'next_seq': numbering.wo.next_seq,
-            'taken': numbering.wo.taken,  'restarted': numbering.wo.restarted, 'series_by_format': true}
+            'taken': numbering.wo.taken,  'restarted': numbering.wo.restarted, 'series_by_format': true},
+    'qc':  {'ctx': numbering.qc.ctx,  'tokens': numbering.tokens.qc,  'format': numbering.qc.format,
+            'pad': numbering.qc.pad,  'start': numbering.qc.start,  'next_seq': numbering.qc.next_seq,
+            'taken': numbering.qc.taken,  'restarted': numbering.qc.restarted, 'series_by_format': true}
 } | tojson }};
 
 // The same rules the server applies on save, so a mistake shows while typing
@@ -431,7 +462,7 @@ function describeAhead(nums) {
 
 function numberingPreview() {
     let ok = true;
-    ['po', 'grn', 'wo'].forEach(function (k) {
+    ['po', 'grn', 'wo', 'qc'].forEach(function (k) {
         const fmt = document.getElementById(k + '_format').value;
         const pad = parseInt(document.getElementById(k + '_pad').value, 10);
         const start = parseInt(document.getElementById(k + '_start').value, 10) || 1;

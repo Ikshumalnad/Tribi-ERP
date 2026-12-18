@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.m'
+APP_VERSION = '1.1.n'
 
 # Decimal places kept on every quantity.
 #
@@ -464,13 +464,21 @@ DEFAULT_WO_FORMAT = '{seq}/{fy}'
 DEFAULT_WO_PAD = 1
 DEFAULT_WO_START = 2537
 
+# QC transactions: one number per QC save, e.g. QC/2026-2027/0001, counting
+# from 1 again each financial year.
+DEFAULT_QC_FORMAT = 'QC/{fy}/{seq}'
+DEFAULT_QC_PAD = 4
+DEFAULT_QC_START = 1
+
 NUMBERING_TOKENS = {
     'po':  ('fy', 'fy_start', 'year', 'seq', 'ver'),
     'grn': ('fy', 'fy_start', 'year', 'seq'),
     'wo':  ('fy', 'fy_start', 'year', 'seq'),
+    'qc':  ('fy', 'fy_start', 'year', 'seq'),
 }
 GRN_NO_WIDTH = 50          # grn.grn_no is varchar(50)
 WO_NO_WIDTH = 50           # work_order.wo_number is varchar(50)
+QC_NO_WIDTH = 50           # qc_transaction.qc_no is varchar(50)
 
 
 def numbering_problems(kind, fmt, pad):
@@ -639,6 +647,34 @@ def wo_numbering(cursor):
     except (TypeError, ValueError):
         start = DEFAULT_WO_START
     return fmt, pad, ctx, max(1, start), fy
+
+
+def qc_numbering(cursor):
+    """The QC transaction format in force, and what fills its placeholders."""
+    fmt = get_setting('qc_number_format', DEFAULT_QC_FORMAT, cursor=cursor) \
+        or DEFAULT_QC_FORMAT
+    try:
+        pad = int(get_setting('qc_number_pad', DEFAULT_QC_PAD, cursor=cursor))
+    except (TypeError, ValueError):
+        pad = DEFAULT_QC_PAD
+    fy = get_financial_year(cursor=cursor) or ''
+    ctx = {'fy': fy, 'fy_start': str(fy).split('-')[0],
+           'year': date.today().year}
+    try:
+        start = int(get_setting(f'qc_start_{fy}', DEFAULT_QC_START,
+                                cursor=cursor) or DEFAULT_QC_START)
+    except (TypeError, ValueError):
+        start = DEFAULT_QC_START
+    return fmt, pad, ctx, max(1, start), fy
+
+
+def generate_qc_number(cursor, with_seq=False):
+    """Next QC transaction number, from the format and start set in Settings."""
+    fmt, pad, ctx, start, fy = qc_numbering(cursor)
+    return next_in_series(cursor, 'qc_transaction', 'qc_no', fmt, pad, ctx, start,
+                          id_col='qc_id',
+                          restart_after=restart_mark(cursor, f'qc_restart_after_{fy}'),
+                          with_seq=with_seq)
 
 
 def generate_grn_number(cursor, with_seq=False):
@@ -4488,6 +4524,18 @@ def grn_add_purchase():
         # the rule is enforced here — and checked BEFORE the GRN header is
         # written, so a rejected GRN leaves nothing behind.
         unchecked_lines = []
+        # Only an approved (or part-received) PO can be received against. The
+        # GRN page lists only those, but a page opened before the PO was
+        # cancelled, short closed or sent back to Draft can still post.
+        if po_id:
+            cursor.execute("SELECT po_status FROM purchase_order WHERE po_id = %s", (po_id,))
+            po_row = cursor.fetchone()
+            if not po_row or po_row['po_status'] not in PO_RECEIVABLE_STATUSES:
+                cursor.close()
+                db.close()
+                flash(('This purchase order is ' + (po_row['po_status'] if po_row else 'not found')
+                       + ', so goods cannot be received against it. Nothing was saved.'), 'error')
+                return redirect(url_for('grn_add_purchase'))
         if po_id:
             cursor.execute("""
                 SELECT poi.item_id, poi.qty_ordered, poi.unit_id AS po_unit_id,
@@ -5535,10 +5583,11 @@ def grn_detail(grn_id):
     if grn.get('wo_id'):
         cursor.execute("SELECT wo_number, description FROM work_order WHERE wo_id = %s", (grn['wo_id'],))
         wo_ref = cursor.fetchone()
+    history = qc_transactions_for(cursor, "t.grn_id = %s", (grn_id,))
     cursor.close()
     db.close()
     return render_template('grn_detail.html', grn=grn, grn_items=grn_items,
-                           wo_ref=wo_ref, po_ref=po_ref)
+                           wo_ref=wo_ref, po_ref=po_ref, history=history)
 
 # ─── GRN QC INSPECTION ──────────────────────────────────
 # ─── PO STATUS, KEPT IN STEP WITH WHAT HAS ARRIVED ──────────────────
@@ -5796,20 +5845,191 @@ def _qc_would_exceed_order(cursor, grn_id, grn_item_ids, qty_accepted):
     return None
 
 
+# ─── QC TRANSACTIONS ────────────────────────────────────
+# Every QC save is one transaction with its own number (QC/<fy>/0001...):
+# which GRN, which lines, how much was accepted and rejected in that sitting,
+# who did it and when. Corrections are transactions too -- moving 2 from
+# accepted to rejected is recorded as accepted -2, rejected +2 -- so nothing
+# already recorded is ever rewritten.
+QC_TRANSACTION_DDL = """CREATE TABLE IF NOT EXISTS qc_transaction (
+    qc_id         INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    qc_no         VARCHAR(50) NOT NULL,
+    grn_id        INT NOT NULL,
+    kind          VARCHAR(20) NOT NULL DEFAULT 'Inspection',
+    inspected_by  VARCHAR(100) NULL,
+    user_id       INT NULL,
+    inspected_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    remarks       TEXT NULL,
+    PRIMARY KEY (qc_id),
+    UNIQUE KEY uq_qc_no (qc_no),
+    KEY idx_qc_grn (grn_id),
+    KEY idx_qc_at (inspected_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+QC_TRANSACTION_LINE_DDL = """CREATE TABLE IF NOT EXISTS qc_transaction_line (
+    qc_line_id    INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    qc_id         INT UNSIGNED NOT NULL,
+    grn_item_id   INT NOT NULL,
+    item_id       INT UNSIGNED NOT NULL,
+    qty_accepted  DECIMAL(14,6) NOT NULL DEFAULT 0,
+    qty_rejected  DECIMAL(14,6) NOT NULL DEFAULT 0,
+    remarks       VARCHAR(500) NULL,
+    PRIMARY KEY (qc_line_id),
+    KEY idx_qcl_qc (qc_id),
+    KEY idx_qcl_item (item_id),
+    KEY idx_qcl_grn_item (grn_item_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+
+def qc_transactions_ready(cursor):
+    cursor.execute("""SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.TABLES
+                       WHERE TABLE_SCHEMA = DATABASE()
+                         AND TABLE_NAME IN ('qc_transaction', 'qc_transaction_line')""")
+    return int((cursor.fetchone() or {}).get('n') or 0) == 2
+
+
+def qc_state_token(items):
+    """A fingerprint of a GRN's QC totals. The QC form carries the one it was
+    drawn from; if the totals have moved by the time it is saved -- someone
+    else saved QC, or the same form was sent twice -- the save is refused
+    rather than adding the batch a second time."""
+    parts = [f"{int(i['grn_item_id'])}:{float(i.get('qty_accepted') or 0):.6f}:"
+             f"{float(i.get('qty_rejected') or 0):.6f}"
+             for i in sorted(items, key=lambda x: int(x['grn_item_id']))]
+    return '|'.join(parts)
+
+
+def qc_transactions_for(cursor, where_sql, args, limit=None):
+    """QC transactions with their GRN, vendor, totals and lines."""
+    if not qc_transactions_ready(cursor):
+        return []
+    cursor.execute(f"""
+        SELECT t.*, g.grn_no, g.grn_id AS g_id, g.po_id,
+               v.short_name AS vendor_name,
+               COUNT(l.qc_line_id)            AS line_count,
+               COALESCE(SUM(l.qty_accepted), 0) AS total_accepted,
+               COALESCE(SUM(l.qty_rejected), 0) AS total_rejected
+          FROM qc_transaction t
+          LEFT JOIN grn g ON g.grn_id = t.grn_id
+          LEFT JOIN vendor v ON v.vendor_id = g.vendor_id
+          LEFT JOIN qc_transaction_line l ON l.qc_id = t.qc_id
+         WHERE {where_sql}
+         GROUP BY t.qc_id
+         ORDER BY t.inspected_at DESC, t.qc_id DESC
+         {f'LIMIT {int(limit)}' if limit else ''}""", args)
+    txs = cursor.fetchall()
+    if txs:
+        ids = [t['qc_id'] for t in txs]
+        cursor.execute(f"""
+            SELECT l.*, i.item_code, i.`desc` AS item_desc, u.unit_short_name AS unit
+              FROM qc_transaction_line l
+              JOIN items i ON i.item_id = l.item_id
+              LEFT JOIN units u ON u.unit_id = i.unit_id
+             WHERE l.qc_id IN ({','.join(['%s'] * len(ids))})
+             ORDER BY l.qc_line_id""", ids)
+        by = {}
+        for l in cursor.fetchall():
+            by.setdefault(l['qc_id'], []).append(l)
+        for t in txs:
+            t['lines'] = by.get(t['qc_id'], [])
+    return txs
+
+
 @app.route('/grn/<int:grn_id>/qc', methods=['GET', 'POST'])
 def grn_qc(grn_id):
     db = get_db()
     cursor = db.cursor(dictionary=True)
     
     if request.method == 'POST':
-        inspected_by = request.form.get('inspected_by') or session.get('username') or 'admin'
-        inspection_date = request.form.get('inspection_date') or date.today()
-        
+        # Whoever is signed in did the inspection; it is not typed.
+        inspected_by = (session.get('full_name') or session.get('username') or 'admin')[:100]
+        inspection_date = date.today()
+
         grn_item_ids = request.form.getlist('grn_item_id[]')
-        qty_accepted = request.form.getlist('qty_accepted[]')
-        qty_rejected = request.form.getlist('qty_rejected[]')
-        qc_statuses = request.form.getlist('qc_status[]')
         line_remarks = request.form.getlist('line_remarks[]')
+        qc_remarks = (request.form.get('qc_remarks') or '').strip()
+
+        def num(lst, i):
+            try:
+                return round(float((lst[i] if i < len(lst) else '') or 0), QTY_DP)
+            except ValueError:
+                return None
+
+        cursor.execute("SELECT grn_item_id, item_id, qty_received, qty_accepted, qty_rejected "
+                       "FROM grn_item WHERE grn_id = %s", (grn_id,))
+        current = {str(r['grn_item_id']): r for r in cursor.fetchall()}
+
+        # The form was drawn from these totals; if they have moved since, a
+        # batch would be counted twice (a second click, or two inspectors).
+        sent_state = request.form.get('qc_state')
+        if sent_state is not None and sent_state != qc_state_token(current.values()):
+            cursor.close()
+            db.close()
+            flash("QC on this GRN changed after this page was opened (it was saved again, "
+                  "perhaps by someone else). Nothing was recorded — check the figures below "
+                  "and enter the batch again.", 'error')
+            return redirect(url_for('grn_qc', grn_id=grn_id))
+
+        # This batch, per line: accepted and rejected now, plus any correction
+        # of an earlier result (moving quantity between accepted and rejected).
+        # The totals the rest of this route works with are worked out from it.
+        batch_form = 'accept_now[]' in request.form
+        acc_now = request.form.getlist('accept_now[]')
+        rej_now = request.form.getlist('reject_now[]')
+        to_rej = request.form.getlist('move_to_rejected[]')
+        to_acc = request.form.getlist('move_to_accepted[]')
+        legacy_acc = request.form.getlist('qty_accepted[]')
+        legacy_rej = request.form.getlist('qty_rejected[]')
+
+        qty_accepted, qty_rejected, tx_lines, problems = [], [], [], []
+        for i, gi_id in enumerate(grn_item_ids):
+            cur_row = current.get(str(gi_id))
+            if not cur_row:
+                problems.append("A line on this form no longer belongs to the GRN.")
+                continue
+            recv = float(cur_row['qty_received'] or 0)
+            old_a = float(cur_row['qty_accepted'] or 0)
+            old_r = float(cur_row['qty_rejected'] or 0)
+            if batch_form:
+                a, r, mr, ma = num(acc_now, i), num(rej_now, i), num(to_rej, i), num(to_acc, i)
+                if None in (a, r, mr, ma) or min(a, r, mr, ma) < 0:
+                    problems.append("Quantities must be numbers, 0 or more.")
+                    continue
+                pending = round(recv - old_a - old_r, QTY_DP)
+                if a + r > pending + 1e-9:
+                    problems.append(f"Line {i + 1}: {_trim_number(a + r)} entered but only "
+                                    f"{_trim_number(max(pending, 0))} is waiting for QC.")
+                if mr > old_a + 1e-9:
+                    problems.append(f"Line {i + 1}: cannot move {_trim_number(mr)} to rejected — "
+                                    f"only {_trim_number(old_a)} is accepted.")
+                if ma > old_r + 1e-9:
+                    problems.append(f"Line {i + 1}: cannot move {_trim_number(ma)} to accepted — "
+                                    f"only {_trim_number(old_r)} is rejected.")
+                new_a = round(old_a + a - mr + ma, QTY_DP)
+                new_r = round(old_r + r + mr - ma, QTY_DP)
+            else:
+                # Older form, sending running totals: the batch is the difference.
+                new_a, new_r = num(legacy_acc, i), num(legacy_rej, i)
+                if new_a is None or new_r is None or new_a < 0 or new_r < 0:
+                    problems.append("Quantities must be numbers, 0 or more.")
+                    continue
+                if new_a + new_r > recv + 1e-9:
+                    problems.append(f"Line {i + 1}: accepted and rejected add up to more than was received.")
+            qty_accepted.append(new_a)
+            qty_rejected.append(new_r)
+            d_a, d_r = round(new_a - old_a, QTY_DP), round(new_r - old_r, QTY_DP)
+            if d_a or d_r:
+                tx_lines.append({'grn_item_id': int(gi_id), 'item_id': cur_row['item_id'],
+                                 'qty_accepted': d_a, 'qty_rejected': d_r,
+                                 'remarks': (line_remarks[i] if i < len(line_remarks) else '').strip()[:500]})
+        if not problems and not tx_lines:
+            problems.append("Nothing to record: enter how much was accepted or rejected in this batch.")
+        if problems:
+            cursor.close()
+            db.close()
+            for msg in dict.fromkeys(problems):
+                flash(msg, 'error')
+            return redirect(url_for('grn_qc', grn_id=grn_id))
 
         # ─── ACCEPTED MAY NEVER EXCEED ORDERED ──────────────────────
         #
@@ -5834,10 +6054,13 @@ def grn_qc(grn_id):
             flash(over, 'error')
             return redirect(url_for('grn_qc', grn_id=grn_id))
 
+        changed = {str(l['grn_item_id']) for l in tx_lines}
         for i, gi_id in enumerate(grn_item_ids):
+            if str(gi_id) not in changed:
+                continue          # untouched in this batch: leave it as it is
             q_acc = float(qty_accepted[i] or 0)
             q_rej = float(qty_rejected[i] or 0)
-            rem = line_remarks[i] if i < len(line_remarks) else ''
+            rem = (line_remarks[i] if i < len(line_remarks) else '').strip()
             
             cursor.execute("SELECT item_id, location, qty_received, posted_qty_accepted FROM grn_item WHERE grn_item_id = %s", (gi_id,))
             existing_gi = cursor.fetchone()
@@ -5945,7 +6168,8 @@ def grn_qc(grn_id):
                 
                 cursor.execute("""
                     UPDATE grn_item
-                    SET qty_accepted = %s, qty_rejected = %s, posted_qty_accepted = %s, qc_status = %s, remarks = %s,
+                    SET qty_accepted = %s, qty_rejected = %s, posted_qty_accepted = %s, qc_status = %s,
+                        remarks = COALESCE(NULLIF(%s, ''), remarks),
                         qc_approved_by = %s, qc_date = %s
                     WHERE grn_item_id = %s
                 """, (q_acc, q_rej, q_acc, status, rem, inspected_by, inspection_date, gi_id))
@@ -5976,11 +6200,48 @@ def grn_qc(grn_id):
         # that moves a PO to Partially Received and then to Received.
         refresh_po_status_for_grn(cursor, grn_id)
 
+        # The transaction: this sitting's quantities under one number.
+        qc_no = None
+        if qc_transactions_ready(cursor):
+            kind = 'Correction' if any(l['qty_accepted'] < 0 or l['qty_rejected'] < 0
+                                       for l in tx_lines) else 'Inspection'
+            for _attempt in range(5):
+                qc_no = generate_qc_number(cursor)
+                try:
+                    cursor.execute("""INSERT INTO qc_transaction
+                                        (qc_no, grn_id, kind, inspected_by, user_id, remarks)
+                                      VALUES (%s, %s, %s, %s, %s, %s)""",
+                                   (qc_no, grn_id, kind, inspected_by, session.get('user_id'),
+                                    qc_remarks or None))
+                    break
+                except mysql.connector.IntegrityError:
+                    qc_no = None          # someone took that number this instant
+            if qc_no:
+                qc_id = cursor.lastrowid
+                cursor.executemany("""INSERT INTO qc_transaction_line
+                                        (qc_id, grn_item_id, item_id, qty_accepted, qty_rejected, remarks)
+                                      VALUES (%s, %s, %s, %s, %s, %s)""",
+                                   [(qc_id, l['grn_item_id'], l['item_id'], l['qty_accepted'],
+                                     l['qty_rejected'], l['remarks'] or None) for l in tx_lines])
+
         db.commit()
         cursor.close()
         db.close()
-        flash('QC Inspection results updated successfully.', 'success')
-        return redirect(url_for('grn_list'))
+        if qc_no:
+            acc = sum(l['qty_accepted'] for l in tx_lines)
+            rej = sum(l['qty_rejected'] for l in tx_lines)
+            if kind == 'Correction':
+                sign = lambda v: ('+' if v > 0 else '') + _trim_number(v)
+                flash(f"QC correction {qc_no} saved: accepted {sign(acc)}, "
+                      f"rejected {sign(rej)}.", 'success')
+            else:
+                flash(f"QC transaction {qc_no} saved: {_trim_number(acc)} accepted, "
+                      f"{_trim_number(rej)} rejected.", 'success')
+        else:
+            flash('QC results saved, but no QC transaction number could be recorded '
+                  '(the QC transaction tables are not set up yet — restart the app once, '
+                  'or see tribi_errors.log).', 'warning')
+        return redirect(url_for('grn_qc', grn_id=grn_id))
         
     cursor.execute("""
         SELECT g.*, v.short_name AS vendor_short_name, v.full_name AS vendor_full_name
@@ -6036,10 +6297,86 @@ def grn_qc(grn_id):
     
     logged_user = session.get('full_name') or session.get('username') or 'admin'
     today = date.today()
-    
+    qc_state = qc_state_token(grn_items)
+    history = qc_transactions_for(cursor, "t.grn_id = %s", (grn_id,))
+    next_qc_no = generate_qc_number(cursor) if qc_transactions_ready(cursor) else None
+
     cursor.close()
     db.close()
-    return render_template('grn_qc.html', grn=grn, grn_items=grn_items, logged_user=logged_user, today=today)
+    return render_template('grn_qc.html', grn=grn, grn_items=grn_items, logged_user=logged_user,
+                           today=today, qc_state=qc_state, history=history, next_qc_no=next_qc_no)
+
+
+# ─── QC TRANSACTIONS: LIST AND DETAIL ──────────────────────────
+@app.route('/qc-transactions')
+def qc_transactions():
+    db = get_db()
+    cursor = db.cursor(dictionary=True)
+    search = (request.args.get('search') or '').strip()
+    person = (request.args.get('person') or '').strip()
+    kind = (request.args.get('kind') or '').strip()
+    date_from = (request.args.get('from') or '').strip()
+    date_to = (request.args.get('to') or '').strip()
+
+    where, args = ["1=1"], []
+    if search:
+        like = '%' + _like_escape(search) + '%'
+        where.append("""(t.qc_no LIKE %s OR g.grn_no LIKE %s OR v.short_name LIKE %s
+                         OR EXISTS (SELECT 1 FROM qc_transaction_line l2
+                                      JOIN items i2 ON i2.item_id = l2.item_id
+                                     WHERE l2.qc_id = t.qc_id
+                                       AND (i2.item_code LIKE %s OR i2.`desc` LIKE %s)))""")
+        args += [like] * 5
+    if person:
+        where.append("t.inspected_by = %s")
+        args.append(person)
+    if kind in ('Inspection', 'Correction'):
+        where.append("t.kind = %s")
+        args.append(kind)
+    for val, op in ((date_from, '>='), (date_to, '<=')):
+        try:
+            d = datetime.strptime(val, '%Y-%m-%d').date() if val else None
+        except ValueError:
+            d = None
+        if d:
+            where.append(f"DATE(t.inspected_at) {op} %s")
+            args.append(d)
+
+    history = qc_transactions_for(cursor, ' AND '.join(where), args, limit=500)
+    people = []
+    if qc_transactions_ready(cursor):
+        cursor.execute("SELECT DISTINCT inspected_by FROM qc_transaction "
+                       "WHERE inspected_by IS NOT NULL AND inspected_by <> '' ORDER BY inspected_by")
+        people = [r['inspected_by'] for r in cursor.fetchall()]
+    cursor.close()
+    db.close()
+    return render_template('qc_transactions.html', history=history, people=people,
+                           search=search, person=person, kind=kind,
+                           date_from=date_from, date_to=date_to, show_grn=True)
+
+
+@app.route('/qc-transactions/<int:qc_id>')
+def qc_transaction_detail(qc_id):
+    db = get_db()
+    cursor = db.cursor(dictionary=True)
+    found = qc_transactions_for(cursor, "t.qc_id = %s", (qc_id,))
+    if not found:
+        cursor.close()
+        db.close()
+        flash('That QC transaction was not found.', 'error')
+        return redirect(url_for('qc_transactions'))
+    t = found[0]
+    # Where each line stands now, after this and every other transaction.
+    if t['lines']:
+        ids = [l['grn_item_id'] for l in t['lines']]
+        cursor.execute(f"""SELECT grn_item_id, qty_received, qty_accepted, qty_rejected, qc_status
+                             FROM grn_item WHERE grn_item_id IN ({','.join(['%s'] * len(ids))})""", ids)
+        now = {r['grn_item_id']: r for r in cursor.fetchall()}
+        for l in t['lines']:
+            l['now'] = now.get(l['grn_item_id'])
+    cursor.close()
+    db.close()
+    return render_template('qc_transaction_detail.html', t=t)
 
 
 # ─── API GRN QC DETAILS ─────────────────────────────────────────
@@ -8943,7 +9280,11 @@ def hsn_edit(hsn_id):
         FROM hsn h 
         LEFT JOIN hsn_items hi ON h.hsn_id = hi.hsn_id 
         WHERE h.hsn_id = %s AND h.is_deleted = 0
+        ORDER BY hi.item_id
+        LIMIT 1
     """, (hsn_id,))
+    # LIMIT 1: an HSN linked to several items returned one row per item, and
+    # the unread rows made the next query fail -- the edit page gave a 500.
     hsn = cursor.fetchone()
     if not hsn:
         cursor.close()
@@ -9359,6 +9700,16 @@ def ensure_schema_columns():
             conn.commit()
         except Exception as e:
             app.logger.error("Could not create storage_adjustment: %s", e)
+
+        # One row per QC save (a QC transaction, QC/<fy>/0001...) and one per
+        # GRN line it touched. Adds rows only.
+        for ddl, name in ((QC_TRANSACTION_DDL, 'qc_transaction'),
+                          (QC_TRANSACTION_LINE_DDL, 'qc_transaction_line')):
+            try:
+                cursor.execute(ddl)
+                conn.commit()
+            except Exception as e:
+                app.logger.error("Could not create %s: %s", name, e)
 
         cursor.close()
         conn.close()
@@ -10036,6 +10387,14 @@ def numbering_summary(cursor):
     wo_next, wo_next_seq, wo_highest, wo_taken = \
         generate_wo_number(cursor, with_seq=True)
 
+    qc_fmt, qc_pad, qc_ctx, qc_start, qc_fy = qc_numbering(cursor)
+    if qc_transactions_ready(cursor):
+        qc_next, qc_next_seq, qc_highest, qc_taken = \
+            generate_qc_number(cursor, with_seq=True)
+    else:
+        qc_next_seq, qc_highest, qc_taken = qc_start, 0, []
+        qc_next = render_number(qc_fmt, qc_pad, qc_start, **qc_ctx)
+
     return {
         'fy': fy,
         'po': {
@@ -10066,6 +10425,13 @@ def numbering_summary(cursor):
             'taken': wo_taken,
             'restarted': restart_mark(cursor, f'wo_restart_after_{wo_fy}') is not None,
         },
+        'qc': {
+            'format': qc_fmt, 'pad': qc_pad, 'start': qc_start,
+            'year': qc_fy, 'next': qc_next, 'ctx': qc_ctx,
+            'next_seq': qc_next_seq, 'highest': qc_highest or None,
+            'taken': qc_taken,
+            'restarted': restart_mark(cursor, f'qc_restart_after_{qc_fy}') is not None,
+        },
         'tokens': NUMBERING_TOKENS,
     }
 
@@ -10086,6 +10452,13 @@ def settings_numbering():
     problems = [f"PO format: {p}" for p in numbering_problems('po', po_fmt, po_pad)]
     problems += [f"GRN format: {p}" for p in numbering_problems('grn', grn_fmt, grn_pad)]
     problems += [f"Work order format: {p}" for p in numbering_problems('wo', wo_fmt, wo_pad)]
+    # QC fields arrive only from a Settings page that has them; an older page
+    # left open in a browser simply leaves QC numbering as it is.
+    has_qc = 'qc_format' in f
+    qc_fmt = (f.get('qc_format') or '').strip()
+    qc_pad = f.get('qc_pad')
+    if has_qc:
+        problems += [f"QC transaction format: {p}" for p in numbering_problems('qc', qc_fmt, qc_pad)]
 
     def whole(name, label):
         try:
@@ -10099,6 +10472,7 @@ def settings_numbering():
     po_start = whole('po_start', 'PO start number')
     grn_start = whole('grn_start', 'GRN start number')
     wo_start = whole('wo_start', 'Work order start number')
+    qc_start = whole('qc_start', 'QC transaction start number') if has_qc else None
 
     db = get_db()
     cursor = db.cursor(dictionary=True)
@@ -10117,6 +10491,12 @@ def settings_numbering():
             problems.append(f"Work order format: numbers would be {len(longest)} "
                             f"characters and the work order number column holds "
                             f"{WO_NO_WIDTH}.")
+        if has_qc:
+            _, _, qctx, _, _ = qc_numbering(cursor)
+            longest = render_number(qc_fmt, qc_pad, 10 ** int(qc_pad) - 1, **qctx)
+            if len(longest) > QC_NO_WIDTH:
+                problems.append(f"QC transaction format: numbers would be {len(longest)} "
+                                f"characters and the QC number column holds {QC_NO_WIDTH}.")
 
     if problems:
         cursor.close()
@@ -10174,19 +10554,32 @@ def settings_numbering():
     set_setting('wo_number_pad', str(wo_pad), cursor=cursor)
     restarted['wo'] = apply_start(f'wo_start_{wo_fy}', f'wo_restart_after_{wo_fy}',
                                   wo_start, wo_current, 'work_order', 'wo_id')
+
+    if has_qc:
+        _, _, _, qc_current, qc_fy = qc_numbering(cursor)
+        set_setting('qc_number_format', qc_fmt, cursor=cursor)
+        set_setting('qc_number_pad', str(int(qc_pad)), cursor=cursor)
+        if qc_transactions_ready(cursor):
+            restarted['qc'] = apply_start(f'qc_start_{qc_fy}', f'qc_restart_after_{qc_fy}',
+                                          qc_start, qc_current, 'qc_transaction', 'qc_id')
+        else:
+            set_setting(f'qc_start_{qc_fy}', str(qc_start), cursor=cursor)
     db.commit()
 
     s = numbering_summary(cursor)
     cursor.close()
     db.close()
     flash(f"Numbering saved. Next PO {s['po']['next']}, next GRN "
-          f"{s['grn']['next']}, next work order {s['wo']['next']}.", 'success')
+          f"{s['grn']['next']}, next work order {s['wo']['next']}, "
+          f"next QC transaction {s['qc']['next']}.", 'success')
 
     # Numbering now starts from the number given. Where older numbers sit
     # ahead of it they are not reissued -- say which, so the jump past them
     # is expected when the count gets there.
     for label, key, asked in (('PO', 'po', po_start), ('GRN', 'grn', grn_start),
-                              ('Work order', 'wo', wo_start)):
+                              ('Work order', 'wo', wo_start), ('QC transaction', 'qc', qc_start)):
+        if asked is None:
+            continue
         ahead = [n for n in s[key].get('taken') or [] if n >= asked]
         if restarted.get(key) and ahead:
             span = (f"{ahead[0]}" if len(ahead) == 1

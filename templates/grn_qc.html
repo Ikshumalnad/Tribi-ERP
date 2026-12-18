@@ -46,18 +46,32 @@
     </div>
 </div>
 
-<form method="post" action="/grn/{{ grn.grn_id }}/qc">
+<form method="post" action="/grn/{{ grn.grn_id }}/qc" id="qcForm" onsubmit="return qcSubmit(event)">
+    <input type="hidden" name="qc_state" value="{{ qc_state }}">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <div style="font-size:13px; color:#475569;">
+            Enter only what was inspected <strong>in this batch</strong>. Each save is recorded as one QC transaction
+            {% if next_qc_no %}— this one will be <strong style="font-family:monospace;">{{ next_qc_no }}</strong>{% endif %}.
+        </div>
+        <label style="font-size:13px; color:#475569; display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="checkbox" id="showCorrections" onchange="toggleCorrections()"> Correct an earlier result
+        </label>
+    </div>
     <div class="table-wrapper">
-        <table class="data-table">
+        <table class="data-table" id="qcTable">
             <thead>
                 <tr>
                     <th>Item Code</th>
                     <th>Item Name / Description</th>
-                    <th style="text-align: center; width: 70px;">Unit</th>
-                    <th style="text-align: right;">Qty Received</th>
-                    <th style="text-align: right;">Qty Accepted <span class="required">*</span></th>
-                    <th style="text-align: right;">Qty Pending</th>
-                    <th style="text-align: right;">Qty Rejected <span class="required">*</span></th>
+                    <th style="text-align: center; width: 60px;">Unit</th>
+                    <th style="text-align: right;">Received</th>
+                    <th style="text-align: right;">Accepted so far</th>
+                    <th style="text-align: right;">Rejected so far</th>
+                    <th style="text-align: right;">Pending QC</th>
+                    <th style="text-align: right; white-space:nowrap;">Accept now</th>
+                    <th style="text-align: right; white-space:nowrap;">Reject now</th>
+                    <th class="qc-corr" style="text-align: right; display:none;">Accepted → Rejected</th>
+                    <th class="qc-corr" style="text-align: right; display:none;">Rejected → Accepted</th>
                     <th>Remarks</th>
                 </tr>
             </thead>
@@ -66,7 +80,10 @@
                 {% set acc = item.qty_accepted if item.qty_accepted is not none else 0.0 %}
                 {% set rej = item.qty_rejected if item.qty_rejected is not none else 0.0 %}
                 {% set pend = item.qty_received - acc - rej %}
-                <tr>
+                {% set pend = pend if pend > 0 else 0 %}
+                {% set u = item.item_unit or '' %}
+                <tr class="qc-row" data-id="{{ item.grn_item_id }}" data-recv="{{ item.qty_received }}"
+                    data-acc="{{ acc }}" data-rej="{{ rej }}" data-pend="{{ pend }}">
                     <td>
                         <strong>{{ item.item_code }}</strong>
                         <input type="hidden" name="grn_item_id[]" value="{{ item.grn_item_id }}">
@@ -89,47 +106,41 @@
                         {% endif %}
                     </td>
                     <td style="text-align: right;">
-                        <span id="qty-recv-{{ item.grn_item_id }}" data-qty="{{ item.qty_received }}">{{ item.qty_received|qty }}</span><span
-                              style="color: #64748b; font-size: 12px;"> {{ item.item_unit or '' }}</span>
+                        <span id="qty-recv-{{ item.grn_item_id }}" data-qty="{{ item.qty_received }}">{{ item.qty_received|qty }}</span>
                     </td>
+                    <td style="text-align: right; color:#047857;" id="acc-so-far-{{ item.grn_item_id }}">{{ acc|qty }}</td>
+                    <td style="text-align: right; color:#b91c1c;" id="rej-so-far-{{ item.grn_item_id }}">{{ rej|qty }}</td>
                     <td style="text-align: right;">
-                        <input type="number" 
-                               name="qty_accepted[]" 
-                               id="qty-acc-{{ item.grn_item_id }}"
-                               class="input-field" 
-                               style="width: 110px; text-align: right;" 
-                               step="any" 
-                               min="0" 
-                               max="{{ item.qty_received }}"
-                               value="{{ acc }}"
-                               required
-                               oninput="calculateQCStatus('{{ item.grn_item_id }}')"><span
-                              style="color: #64748b; font-size: 12px;"> {{ item.item_unit or '' }}</span>
+                        <span id="qty-pend-{{ item.grn_item_id }}" style="font-weight: 700; color: #2563eb;">{{ pend|qty }}</span>
                     </td>
-                    <td style="text-align: right;">
-                        <span id="qty-pend-{{ item.grn_item_id }}" style="font-weight: 700; color: #2563eb;">{{ (pend if pend > 0 else 0)|qty }}</span><span
-                            style="color: #64748b; font-size: 12px; font-weight: 400;"> {{ item.item_unit or '' }}</span>
+                    <td style="text-align: right; white-space:nowrap; background:#f3fbf6;">
+                        <input type="number" name="accept_now[]" id="acc-now-{{ item.grn_item_id }}"
+                               class="input-field qc-in" style="width: 95px; text-align: right;"
+                               step="any" min="0" value="0" {% if pend <= 0 %}readonly tabindex="-1" title="Nothing left to inspect on this line"{% endif %}
+                               oninput="qcRecalc('{{ item.grn_item_id }}')"><span style="color:#64748b; font-size:12px;"> {{ u }}</span>
                     </td>
-                    <td style="text-align: right;">
-                        <input type="number" 
-                               name="qty_rejected[]" 
-                               id="qty-rej-{{ item.grn_item_id }}"
-                               class="input-field" 
-                               style="width: 110px; text-align: right;" 
-                               step="any" 
-                               min="0" 
-                               max="{{ item.qty_received }}"
-                               value="{{ rej }}"
-                               required
-                               oninput="calculateQCStatusReversed('{{ item.grn_item_id }}')"><span
-                              style="color: #64748b; font-size: 12px;"> {{ item.item_unit or '' }}</span>
+                    <td style="text-align: right; white-space:nowrap; background:#fdf5f5;">
+                        <input type="number" name="reject_now[]" id="rej-now-{{ item.grn_item_id }}"
+                               class="input-field qc-in" style="width: 95px; text-align: right;"
+                               step="any" min="0" value="0" {% if pend <= 0 %}readonly tabindex="-1" title="Nothing left to inspect on this line"{% endif %}
+                               oninput="qcRecalc('{{ item.grn_item_id }}')"><span style="color:#64748b; font-size:12px;"> {{ u }}</span>
+                    </td>
+                    <td class="qc-corr" style="text-align: right; white-space:nowrap; display:none; background:#fffbeb;">
+                        <input type="number" name="move_to_rejected[]" id="to-rej-{{ item.grn_item_id }}"
+                               class="input-field qc-in" style="width: 95px; text-align: right;"
+                               step="any" min="0" max="{{ acc }}" value="0" {% if acc <= 0 %}readonly tabindex="-1"{% endif %}
+                               oninput="qcRecalc('{{ item.grn_item_id }}')">
+                    </td>
+                    <td class="qc-corr" style="text-align: right; white-space:nowrap; display:none; background:#fffbeb;">
+                        <input type="number" name="move_to_accepted[]" id="to-acc-{{ item.grn_item_id }}"
+                               class="input-field qc-in" style="width: 95px; text-align: right;"
+                               step="any" min="0" max="{{ rej }}" value="0" {% if rej <= 0 %}readonly tabindex="-1"{% endif %}
+                               oninput="qcRecalc('{{ item.grn_item_id }}')">
                     </td>
                     <td>
-                        <input type="text" 
-                               name="line_remarks[]" 
-                               class="input-field" 
-                               value="{{ item.remarks or '' }}" 
-                               placeholder="Inspection comments...">
+                        <input type="text" name="line_remarks[]" class="input-field" value=""
+                               maxlength="500" placeholder="{{ item.remarks or 'Comments for this batch...' }}">
+                        <div id="qc-msg-{{ item.grn_item_id }}" style="font-size:11px; color:#b91c1c; margin-top:2px;"></div>
                     </td>
                 </tr>
                 {% endfor %}
@@ -138,34 +149,35 @@
     </div>
 
     <div class="form-card" style="margin-top: 24px; padding: 20px; background: #fafafa; border: 1px solid #e5e7eb;">
-        <h3 style="margin-top: 0; margin-bottom: 16px;">Inspection Metadata & Actions</h3>
-        <div class="form-grid" style="margin-bottom: 20px;">
+        <div class="form-grid" style="margin-bottom: 16px;">
             <div class="form-group">
-                <label>Inspected By <span class="required">*</span></label>
-                <input type="text" 
-                       name="inspected_by" 
-                       class="input-field" 
-                       value="{{ grn.inspected_by or logged_user }}" 
-                       required>
+                <label>Inspected By</label>
+                <div style="padding:8px 0; font-weight:600;">{{ logged_user }}</div>
+                <div style="font-size:12px; color:#64748b;">Recorded automatically with today's date and time.</div>
             </div>
             <div class="form-group">
-                <label>Inspection Date <span class="required">*</span></label>
-                <input type="date" 
-                       name="inspection_date" 
-                       class="input-field" 
-                       value="{{ grn.inspection_date or today }}" 
-                       required>
+                <label>Remarks for this transaction <span style="color:#94a3b8; font-weight:400;">(optional)</span></label>
+                <input type="text" name="qc_remarks" class="input-field" maxlength="1000" placeholder="e.g. Batch 2 — visual and dimension check">
             </div>
         </div>
-        
+        <div id="qcSummary" style="font-size:13px; color:#475569; margin-bottom:12px;">Nothing entered yet.</div>
         <div style="display: flex; gap: 12px;">
-            <button type="submit" name="action" value="update_qc" class="btn-primary" style="padding: 10px 24px; font-weight: 600; background-color: #0d9488; border-color: #0d9488;">
-                ✅ Update QC Results
+            <button type="submit" name="action" value="update_qc" id="qcSave" class="btn-primary" disabled
+                    style="padding: 10px 24px; font-weight: 600; background-color: #0d9488; border-color: #0d9488;">
+                ✅ Save QC transaction
             </button>
             <a href="/grn" class="btn-outline" style="padding: 10px 20px; align-self: center;">Cancel</a>
         </div>
     </div>
 </form>
+
+<div class="detail-card" style="margin-top: 28px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+        <h3 style="margin:0;">QC transactions for {{ grn.grn_no }}</h3>
+        <a href="/qc-transactions" class="btn-outline" style="font-size:13px;">All QC transactions →</a>
+    </div>
+    {% include "_qc_history.html" %}
+</div>
 
 <script>
 // Same rounding as the |qty filter: at most two decimals, display only.
@@ -178,58 +190,65 @@ function fmtQty(v) {
     if (s === '0' || s === '-0') s = n > 0 ? '< 0.01' : '> -0.01';
     return s;
 }
-function calculateQCStatus(itemId) {
-    const recvVal = parseFloat(document.getElementById('qty-recv-' + itemId).dataset.qty) || 0;
-    const accField = document.getElementById('qty-acc-' + itemId);
-    const rejField = document.getElementById('qty-rej-' + itemId);
-    const pendSpan = document.getElementById('qty-pend-' + itemId);
-    
-    let accVal = parseFloat(accField.value) || 0;
-    let rejVal = parseFloat(rejField.value) || 0;
-    
-    if (accVal < 0) {
-        accVal = 0;
-        accField.value = 0;
-    }
-    if (accVal > recvVal) {
-        accVal = recvVal;
-        accField.value = recvVal;
-    }
-    
-    if (accVal + rejVal > recvVal) {
-        rejVal = Math.max(0, recvVal - accVal);
-        rejField.value = parseFloat(rejVal.toFixed(6));
-    }
-    
-    const pendVal = Math.max(0, recvVal - accVal - rejVal);
-    pendSpan.innerText = fmtQty(pendVal);
+function val(id) { const v = parseFloat(document.getElementById(id).value); return isFinite(v) ? v : 0; }
+const EPS = 1e-9;
+
+function qcRecalc(id) {
+    const row = document.querySelector('.qc-row[data-id="' + id + '"]');
+    const acc = parseFloat(row.dataset.acc) || 0, rej = parseFloat(row.dataset.rej) || 0;
+    const pend = parseFloat(row.dataset.pend) || 0;
+    const a = val('acc-now-' + id), r = val('rej-now-' + id);
+    const mr = val('to-rej-' + id), ma = val('to-acc-' + id);
+    const msgs = [];
+    if (a < 0 || r < 0 || mr < 0 || ma < 0) msgs.push('No negative numbers.');
+    if (a + r > pend + EPS) msgs.push('Only ' + fmtQty(pend) + ' is waiting for QC.');
+    if (mr > acc + EPS) msgs.push('Only ' + fmtQty(acc) + ' is accepted.');
+    if (ma > rej + EPS) msgs.push('Only ' + fmtQty(rej) + ' is rejected.');
+    document.getElementById('qc-msg-' + id).textContent = msgs.join(' ');
+    document.getElementById('qty-pend-' + id).textContent = fmtQty(Math.max(0, pend - a - r));
+    const changed = (a || r || mr || ma);
+    document.getElementById('acc-so-far-' + id).innerHTML = fmtQty(acc) +
+        (changed ? ' <span style="color:#64748b;font-size:11px;">→ ' + fmtQty(acc + a - mr + ma) + '</span>' : '');
+    document.getElementById('rej-so-far-' + id).innerHTML = fmtQty(rej) +
+        (changed ? ' <span style="color:#64748b;font-size:11px;">→ ' + fmtQty(rej + r + mr - ma) + '</span>' : '');
+    qcSummary();
 }
 
-function calculateQCStatusReversed(itemId) {
-    const recvVal = parseFloat(document.getElementById('qty-recv-' + itemId).dataset.qty) || 0;
-    const accField = document.getElementById('qty-acc-' + itemId);
-    const rejField = document.getElementById('qty-rej-' + itemId);
-    const pendSpan = document.getElementById('qty-pend-' + itemId);
-    
-    let accVal = parseFloat(accField.value) || 0;
-    let rejVal = parseFloat(rejField.value) || 0;
-    
-    if (rejVal < 0) {
-        rejVal = 0;
-        rejField.value = 0;
+function qcSummary() {
+    let A = 0, R = 0, lines = 0, bad = false, corr = false;
+    document.querySelectorAll('.qc-row').forEach(function (row) {
+        const id = row.dataset.id;
+        const a = val('acc-now-' + id), r = val('rej-now-' + id);
+        const mr = val('to-rej-' + id), ma = val('to-acc-' + id);
+        if (document.getElementById('qc-msg-' + id).textContent) bad = true;
+        const dA = a - mr + ma, dR = r + mr - ma;
+        if (Math.abs(dA) > EPS || Math.abs(dR) > EPS) { lines++; A += dA; R += dR; }
+        if (mr || ma) corr = true;
+    });
+    const s = document.getElementById('qcSummary');
+    if (!lines) s.textContent = 'Nothing entered yet.';
+    else s.innerHTML = 'This transaction: <strong>' + lines + '</strong> line' + (lines > 1 ? 's' : '') +
+        ', accepted <strong>' + fmtQty(A) + '</strong>, rejected <strong>' + fmtQty(R) + '</strong>' +
+        (corr ? ' <span style="color:#b45309;">(includes a correction)</span>' : '') + '.';
+    document.getElementById('qcSave').disabled = bad || !lines;
+}
+
+function toggleCorrections() {
+    const on = document.getElementById('showCorrections').checked;
+    document.querySelectorAll('.qc-corr').forEach(function (c) { c.style.display = on ? '' : 'none'; });
+    if (!on) {
+        document.querySelectorAll('[id^="to-rej-"],[id^="to-acc-"]').forEach(function (i) { i.value = 0; });
+        document.querySelectorAll('.qc-row').forEach(function (row) { qcRecalc(row.dataset.id); });
     }
-    if (rejVal > recvVal) {
-        rejVal = recvVal;
-        rejField.value = recvVal;
-    }
-    
-    if (accVal + rejVal > recvVal) {
-        accVal = Math.max(0, recvVal - rejVal);
-        accField.value = parseFloat(accVal.toFixed(6));
-    }
-    
-    const pendVal = Math.max(0, recvVal - accVal - rejVal);
-    pendSpan.innerText = fmtQty(pendVal);
+}
+
+let qcSending = false;
+function qcSubmit(e) {
+    if (qcSending) { e.preventDefault(); return false; }   // one click, one transaction
+    qcSending = true;
+    document.getElementById('qcSave').disabled = true;
+    document.getElementById('qcSave').textContent = 'Saving…';
+    return true;
 }
 </script>
 {% endblock %}

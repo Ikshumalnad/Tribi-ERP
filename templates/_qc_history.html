@@ -1,0 +1,55 @@
+{# QC transactions, newest first. Expects `history` (from qc_transactions_for). #}
+{% if history %}
+<div class="table-wrapper">
+<table class="data-table">
+    <thead>
+        <tr>
+            <th>QC No</th>
+            <th>Date &amp; time</th>
+            {% if show_grn %}<th>GRN</th>{% endif %}
+            <th>Item</th>
+            <th style="text-align:right;">Accepted</th>
+            <th style="text-align:right;">Rejected</th>
+            <th>Inspected by</th>
+            <th>Remarks</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for t in history %}
+        {% set n = t.lines|length if t.lines else 1 %}
+        {% for l in (t.lines or [none]) %}
+        <tr{% if not loop.first %} style="border-top:0;"{% endif %}>
+            {% if loop.first %}
+            <td rowspan="{{ n }}" style="vertical-align:top; white-space:nowrap;">
+                <a href="/qc-transactions/{{ t.qc_id }}" style="font-weight:600; font-family:monospace;">{{ t.qc_no }}</a>
+                {% if t.kind == 'Correction' %}<div><span class="badge badge-inprogress" style="font-size:10px;">Correction</span></div>{% endif %}
+            </td>
+            <td rowspan="{{ n }}" style="vertical-align:top; white-space:nowrap;">{{ t.inspected_at.strftime('%d-%m-%Y %I:%M %p') if t.inspected_at else '—' }}</td>
+            {% if show_grn %}<td rowspan="{{ n }}" style="vertical-align:top;"><a href="/grn/{{ t.grn_id }}">{{ t.grn_no or '—' }}</a>
+                {% if t.vendor_name %}<div style="font-size:11px; color:#64748b;">{{ t.vendor_name }}</div>{% endif %}</td>{% endif %}
+            {% endif %}
+            {% if l %}
+            <td><strong>{{ l.item_code }}</strong>{% if l.item_desc %}<div style="font-size:11px; color:#64748b;">{{ l.item_desc[:60] }}</div>{% endif %}</td>
+            <td style="text-align:right; color:{{ '#b91c1c' if l.qty_accepted < 0 else '#047857' }};">{{ ('+' if l.qty_accepted > 0 else '') ~ (l.qty_accepted|qty) if l.qty_accepted else '—' }} <span style="color:#94a3b8; font-size:11px;">{{ l.unit or '' if l.qty_accepted else '' }}</span></td>
+            <td style="text-align:right; color:{{ '#047857' if l.qty_rejected < 0 else '#b91c1c' }};">{{ ('+' if l.qty_rejected > 0 else '') ~ (l.qty_rejected|qty) if l.qty_rejected else '—' }} <span style="color:#94a3b8; font-size:11px;">{{ l.unit or '' if l.qty_rejected else '' }}</span></td>
+            {% else %}
+            <td colspan="3" style="color:#94a3b8;">No lines</td>
+            {% endif %}
+            {% if loop.first %}
+            <td rowspan="{{ n }}" style="vertical-align:top;">{{ t.inspected_by or '—' }}</td>
+            {% endif %}
+            <td style="font-size:12px; color:#475569;">{{ (l.remarks if l and l.remarks else '') }}{% if loop.first and t.remarks %}{% if l and l.remarks %}<br>{% endif %}<em>{{ t.remarks }}</em>{% endif %}</td>
+        </tr>
+        {% endfor %}
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div style="color:#64748b; font-size:13px; padding:8px 0;">
+    No QC transactions recorded yet{% if not show_grn %} for this GRN{% endif %}.
+    {% if grn is defined and grn and (grn.status or '') not in ('Received', '') and not show_grn %}
+    QC done before QC transactions were introduced is not itemised here — its totals still show in the table above.
+    {% endif %}
+</div>
+{% endif %}

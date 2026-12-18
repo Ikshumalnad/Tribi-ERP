@@ -239,6 +239,14 @@
         {% endif %}
     </div>
 
+    <div class="detail-card" style="margin-top: 24px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+            <h3 style="margin:0;">QC transactions</h3>
+            <a href="/qc-transactions?search={{ grn.grn_no|urlencode }}" class="btn-outline" style="font-size:13px;">All QC transactions →</a>
+        </div>
+        {% include "_qc_history.html" %}
+    </div>
+
 </div>
 
 <!-- Include Modify Type Modal if Miscellaneous (grn_type = 4) -->

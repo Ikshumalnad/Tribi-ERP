@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+    <h1>QC Transactions</h1>
+    <a href="/grn" class="btn-outline">← GRNs</a>
+</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+    <div class="alert alert-{{ category }}">{{ message }}</div>
+  {% endfor %}
+{% endwith %}
+
+<div class="filter-bar" style="margin-bottom: 20px;">
+    <form method="get" action="/qc-transactions" style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+        <input type="text" name="search" placeholder="QC no, GRN no, vendor or item" value="{{ search }}" class="search-input" style="min-width:240px;">
+        <select name="person" class="filter-select search-input">
+            <option value="">All inspectors</option>
+            {% for p in people %}<option value="{{ p }}" {% if p == person %}selected{% endif %}>{{ p }}</option>{% endfor %}
+        </select>
+        <select name="kind" class="filter-select search-input">
+            <option value="">Inspections &amp; corrections</option>
+            <option value="Inspection" {% if kind == 'Inspection' %}selected{% endif %}>Inspections only</option>
+            <option value="Correction" {% if kind == 'Correction' %}selected{% endif %}>Corrections only</option>
+        </select>
+        <label style="font-size:13px; color:#475569;">From <input type="date" name="from" value="{{ date_from }}" class="search-input"></label>
+        <label style="font-size:13px; color:#475569;">To <input type="date" name="to" value="{{ date_to }}" class="search-input"></label>
+        <button type="submit" class="btn-primary">Filter</button>
+        {% if search or person or kind or date_from or date_to %}<a href="/qc-transactions" class="btn-outline">Clear</a>{% endif %}
+    </form>
+</div>
+
+<div style="font-size:13px; color:#64748b; margin-bottom:10px;">
+    {{ history|length }} transaction{{ '' if history|length == 1 else 's' }}{% if history|length >= 500 %} (showing the latest 500 — narrow the filter to see older ones){% endif %}.
+    Each save on a GRN's QC screen is one transaction. Corrections show as minus on one side and plus on the other.
+</div>
+
+<div class="detail-card">
+    {% include "_qc_history.html" %}
+</div>
+{% endblock %}
