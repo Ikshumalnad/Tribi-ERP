@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.n'
+APP_VERSION = '1.1.o'
 
 # Decimal places kept on every quantity.
 #
@@ -6737,10 +6737,11 @@ def parse_inventory_file(filename, file_bytes):
             skipped_bad_code.append(code)
             continue
         qty_raw = cell(raw_row, col_qty)
+        qty_blank = qty_raw is None
         try:
             qty = float(qty_raw) if qty_raw is not None else 0.0
         except (TypeError, ValueError):
-            qty = 0.0
+            qty, qty_blank = 0.0, True
         mpn_raw = cell(raw_row, col_mpn)
         mfr, mpn = split_manufacturer_mpn(mpn_raw)
 
@@ -6761,6 +6762,10 @@ def parse_inventory_file(filename, file_bytes):
                         if not is_not_applicable(mpn_raw) else None),
             'location': usable(cell(raw_row, col_loc)),
             'qty': round(max(0.0, qty), QTY_DP),
+            # A Stock Take treats a blank quantity as "not counted" (stock left
+            # as it is) and 0 as "counted, none". A Stock Receipt adds nothing
+            # either way.
+            'qty_blank': qty_blank,
             # Resolved against the hsn table at import time, not here.
             'hsn_code': usable(cell(raw_row, col_hsn_code)),
             'hsn_source_id': usable(cell(raw_row, col_hsn_id)),
@@ -6893,6 +6898,81 @@ def resolve_row_hsn(row, by_code, by_source):
     if n == 0:
         return None, None      # 'no HSN', written as a zero rather than left blank
     return by_source.get(n), ref
+
+
+def preview_stock_take(cursor, rows):
+    """What a Stock Take would change, without changing anything: every
+    counted item's current stock against its count, and the items holding
+    stock that the file does not mention."""
+    counts = stock_take_counts(rows)
+    codes = list(counts)
+    current = {}
+    for i in range(0, len(codes), 500):
+        chunk = codes[i:i + 500]
+        ph = ','.join(['%s'] * len(chunk))
+        cursor.execute(f"""SELECT i.item_id, i.item_code, i.`desc` AS item_desc,
+                                  u.unit_short_name AS unit,
+                                  s.store_id, s.physical_availability AS qty, s.store_location
+                             FROM items i
+                             LEFT JOIN storage s ON s.item_id = i.item_id
+                             LEFT JOIN units u ON u.unit_id = i.unit_id
+                            WHERE i.item_code IN ({ph})""", tuple(chunk))
+        for row in cursor.fetchall():
+            current.setdefault(row['item_code'], row)
+
+    reserved = {}
+    try:
+        cursor.execute("""SELECT item_id, SUM(qty_blocked) AS r
+                            FROM stock_blocking WHERE block_status = 0 GROUP BY item_id""")
+        reserved = {int(x['item_id']): float(x['r'] or 0) for x in cursor.fetchall()}
+    except Exception:
+        reserved = {}
+
+    changes, unchanged, not_counted, moved, below_reserved = [], 0, 0, 0, []
+    cur_total = new_total = 0.0
+    for code, c in counts.items():
+        row = current.get(code)
+        old_q = round(float((row or {}).get('qty') or 0), QTY_DP)
+        old_loc = ' '.join(((row or {}).get('store_location') or '').split())
+        cur_total += old_q
+        if c['qty'] is None:
+            not_counted += 1
+            new_total += old_q
+            continue
+        new_total += c['qty']
+        new_loc = c['location'] or old_loc
+        if row and new_loc != old_loc and row.get('store_id'):
+            moved += 1
+        if c['qty'] != old_q:
+            changes.append({'item_code': code, 'desc': (row or {}).get('item_desc') or '',
+                            'unit': (row or {}).get('unit') or '', 'was': old_q, 'now': c['qty'],
+                            'diff': round(c['qty'] - old_q, QTY_DP), 'new_item': row is None})
+        elif not (row and new_loc != old_loc):
+            unchanged += 1
+        if row and reserved.get(int(row['item_id']), 0) > c['qty'] + 1e-9:
+            below_reserved.append({'item_code': code, 'count': c['qty'],
+                                   'reserved': round(reserved[int(row['item_id'])], QTY_DP)})
+    changes.sort(key=lambda x: -abs(x['diff']))
+
+    cursor.execute("""SELECT i.item_code, i.`desc` AS item_desc, s.physical_availability AS qty
+                        FROM storage s JOIN items i ON i.item_id = s.item_id
+                       WHERE COALESCE(s.physical_availability, 0) <> 0
+                       ORDER BY i.item_code""")
+    missing = [m for m in cursor.fetchall() if m['item_code'] not in counts]
+    return {
+        'counted_items': len(counts),
+        'changes': changes,
+        'up': sum(1 for c in changes if c['diff'] > 0),
+        'down': sum(1 for c in changes if c['diff'] < 0),
+        'unchanged': unchanged,
+        'not_counted': not_counted,
+        'moved': moved,
+        'current_total': round(cur_total, QTY_DP),
+        'new_total': round(new_total, QTY_DP),
+        'missing': missing,
+        'missing_qty': round(sum(float(m['qty'] or 0) for m in missing), QTY_DP),
+        'below_reserved': below_reserved,
+    }
 
 
 def preview_inventory_import(cursor, rows):
@@ -7046,13 +7126,49 @@ def preview_inventory_import(cursor, rows):
     }
 
 
+STOCK_RECEIPT = 'receipt'
+STOCK_TAKE = 'stocktake'
+IMPORT_MODES = {
+    STOCK_RECEIPT: {'name': 'Stock Receipt Import', 'icon': '📥',
+                    'short': 'adds the file quantities to current stock'},
+    STOCK_TAKE:    {'name': 'Stock Take Import', 'icon': '📋',
+                    'short': 'replaces current stock with the counted quantities'},
+}
+
+
+def import_mode(value):
+    return value if value in IMPORT_MODES else STOCK_RECEIPT
+
+
+def stock_take_counts(rows):
+    """One figure per item code for a Stock Take. An item listed twice was
+    counted in two places, so the counts add up; a blank count is "not
+    counted"; the last location the file gives wins."""
+    out = {}
+    for r in rows:
+        e = out.setdefault(r['item_code'], {'qty': None, 'location': None})
+        if not r.get('qty_blank'):
+            e['qty'] = round((e['qty'] or 0) + float(r['qty'] or 0), QTY_DP)
+        if r.get('location'):
+            e['location'] = ' '.join(str(r['location']).split())[:100]
+    return out
+
+
 def apply_inventory_import(cursor, rows, default_location='Main Store',
-                           not_manufacturers=None):
+                           not_manufacturers=None, mode=STOCK_RECEIPT,
+                           remark='', adjusted_by=None, zero_missing=False):
     """Writes the parsed rows into items / manufacturer / units / storage.
 
-    Stock is ADDED to whatever the item already holds, so the file is treated
-    as a receipt rather than a stocktake. Importing the same file twice will
-    therefore add the quantities twice.
+    Two modes, same file, same item-master handling:
+
+    STOCK RECEIPT -- stock is ADDED to whatever the item already holds.
+    Importing the same file twice adds the quantities twice.
+
+    STOCK TAKE -- the file is a physical count. Each counted item's stock is
+    SET to the count (a blank count leaves it as it is), a stated location
+    replaces the current one, and every change is written to the stock
+    adjustment history with the given remark. With zero_missing, items that
+    hold stock but are not in the file are set to 0 as well.
 
     not_manufacturers holds the lower-cased names the reviewer rejected on the
     preview screen. For those rows the hyphen was part of the part number, not
@@ -7066,6 +7182,24 @@ def apply_inventory_import(cursor, rows, default_location='Main Store',
     desc_changed, mfr_changed, mpn_changed = [], [], []
     items_updated = 0
     storage_rows_created = 0
+
+    taking = mode == STOCK_TAKE
+    counts = stock_take_counts(rows) if taking else {}
+    log_ok = taking and storage_adjustments_ready(cursor)
+    take = {'changed': 0, 'up': 0, 'down': 0, 'unchanged': 0, 'not_counted': 0,
+            'zeroed': 0, 'moved': 0}
+    taken_items = set()
+
+    def log_adjustment(store_id, item_id, old_q, new_q, old_loc, new_loc, why):
+        if not log_ok:
+            return
+        cursor.execute("""INSERT INTO storage_adjustment
+                            (store_id, item_id, old_qty, new_qty, qty_change,
+                             old_location, new_location, remarks, adjusted_by)
+                          VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                       (store_id, item_id, old_q, new_q,
+                        round((new_q or 0) - (old_q or 0), QTY_DP),
+                        old_loc, new_loc, why, (adjusted_by or '')[:100] or None))
 
     for r in rows:
         mfr_name, mpn = r['manufacturer_name'], r['mpn']
@@ -7173,6 +7307,49 @@ def apply_inventory_import(cursor, rows, default_location='Main Store',
         elif stated:
             hsn_unresolved[stated] = hsn_unresolved.get(stated, 0) + 1
 
+        if taking:
+            # Once per item: duplicates were already summed into `counts`.
+            if item_id in taken_items:
+                continue
+            taken_items.add(item_id)
+            c = counts.get(r['item_code']) or {'qty': None, 'location': None}
+            cursor.execute("""SELECT store_id, physical_availability, store_location
+                                FROM storage WHERE item_id = %s LIMIT 1""", (item_id,))
+            s_row = cursor.fetchone()
+            if c['qty'] is None:
+                take['not_counted'] += 1
+            if s_row:
+                old_q = round(float(s_row['physical_availability'] or 0), QTY_DP)
+                old_loc = ' '.join((s_row['store_location'] or '').split())
+                new_q = old_q if c['qty'] is None else c['qty']
+                # A location in the file replaces the current one; a blank
+                # cell leaves it, so a count sheet without locations never
+                # wipes the racks.
+                new_loc = c['location'] if c['location'] else old_loc
+                if new_q == old_q and new_loc == old_loc:
+                    take['unchanged'] += 1
+                    continue
+                cursor.execute("""UPDATE storage SET physical_availability = %s,
+                                                     store_location = %s
+                                   WHERE store_id = %s""", (new_q, new_loc, s_row['store_id']))
+                if new_q != old_q:
+                    take['changed'] += 1
+                    take['up' if new_q > old_q else 'down'] += 1
+                if new_loc != old_loc:
+                    take['moved'] += 1
+                log_adjustment(s_row['store_id'], item_id, old_q, new_q,
+                               old_loc or None, new_loc or None, remark)
+            elif c['qty'] is not None:
+                new_loc = c['location'] or ' '.join((default_location or '').split())
+                cursor.execute("""INSERT INTO storage (item_id, store_location, physical_availability, created_at)
+                                  VALUES (%s, %s, %s, NOW())""", (item_id, new_loc, c['qty']))
+                storage_rows_created += 1
+                if c['qty']:
+                    take['changed'] += 1
+                    take['up'] += 1
+                log_adjustment(cursor.lastrowid, item_id, 0, c['qty'], None, new_loc or None, remark)
+            continue
+
         # storage holds one row per item (uq_storage_item), so add to it
         location = r['location'] or default_location
         cursor.execute("SELECT store_id, physical_availability FROM storage WHERE item_id = %s LIMIT 1",
@@ -7190,7 +7367,21 @@ def apply_inventory_import(cursor, rows, default_location='Main Store',
                            (item_id, location, r['qty']))
             storage_rows_created += 1
 
+    if taking and zero_missing:
+        # A full count: whatever holds stock but was not counted is not there.
+        cursor.execute("""SELECT store_id, item_id, physical_availability, store_location
+                            FROM storage WHERE COALESCE(physical_availability, 0) <> 0""")
+        for s in [s for s in cursor.fetchall() if s['item_id'] not in taken_items]:
+            cursor.execute("UPDATE storage SET physical_availability = 0 WHERE store_id = %s",
+                           (s['store_id'],))
+            loc = ' '.join((s['store_location'] or '').split()) or None
+            log_adjustment(s['store_id'], s['item_id'], float(s['physical_availability'] or 0), 0,
+                           loc, loc, f"{remark} (not in the count)")
+            take['zeroed'] += 1
+
     return {
+        'mode': mode,
+        'take': take,
         'rows': len(rows),
         'items_created': len(created_items),
         'items_updated': items_updated,
@@ -8257,17 +8448,27 @@ def storage_import():
     thousands of rows and create manufacturers as a side effect, which is not
     something to set off with a single click."""
     if request.method == 'GET':
-        return render_template('storage_import.html')
+        mode = import_mode(request.args.get('mode'))
+        return render_template('storage_import.html', mode=mode, modes=IMPORT_MODES,
+                               default_remark=f"Stock take {date.today():%b %Y}")
 
     stage = request.form.get('stage', 'preview')
     default_location = ' '.join((request.form.get('default_location') or '').split())
+    mode = import_mode(request.form.get('mode'))
+    remark = ' '.join((request.form.get('take_remark') or '').split())[:500]
+    zero_missing = request.form.get('zero_missing') == '1'
+    back = url_for('storage_import', mode=mode)
+    if mode == STOCK_TAKE and not remark:
+        flash("A Stock Take needs a remark (for example \"Stock take Dec 2026\"). "
+              "It is saved against every quantity it changes.", "error")
+        return redirect(back)
 
     if stage == 'confirm':
         token = request.form.get('token', '')
         path = os.path.join(tempfile.gettempdir(), f"tribi_import_{token}")
         if not token or not os.path.exists(path):
             flash("That upload has expired. Please choose the file again.", "error")
-            return redirect(url_for('storage_import'))
+            return redirect(back)
         with open(path, 'rb') as fh:
             file_bytes = fh.read()
         filename = request.form.get('filename', 'upload.xls')
@@ -8286,12 +8487,29 @@ def storage_import():
             kept = {v.strip().lower() for v in request.form.getlist('keep_mfr') if v.strip()}
             not_manufacturers = proposed - kept
 
-            result = apply_inventory_import(cursor, rows, default_location,
-                                           not_manufacturers=not_manufacturers)
+            result = apply_inventory_import(
+                cursor, rows, default_location, not_manufacturers=not_manufacturers,
+                mode=mode, remark=remark, zero_missing=zero_missing,
+                adjusted_by=session.get('full_name') or session.get('username'))
             db.commit()
-            msg = (f"Imported {result['rows']} row(s): {result['items_created']} new item(s), "
-                   f"{result['items_updated']} item(s) updated, "
-                   f"{result['storage_rows_created']} new storage record(s).")
+            if mode == STOCK_TAKE:
+                t = result['take']
+                msg = (f"Stock Take applied: {t['changed']} quantity(ies) changed "
+                       f"({t['up']} up, {t['down']} down), {t['unchanged']} already right")
+                if t['moved']:
+                    msg += f", {t['moved']} location(s) changed"
+                if t['not_counted']:
+                    msg += f", {t['not_counted']} left as they were (no count in the file)"
+                if t['zeroed']:
+                    msg += f", {t['zeroed']} item(s) not in the count set to 0"
+                msg += (f". {result['items_created']} new item(s), {result['items_updated']} "
+                        f"item record(s) updated. Every change is in the stock adjustment "
+                        f"history with the remark \"{remark}\".")
+            else:
+                msg = (f"Stock Receipt imported {result['rows']} row(s): "
+                       f"{result['items_created']} new item(s), "
+                       f"{result['items_updated']} item(s) updated, "
+                       f"{result['storage_rows_created']} new storage record(s).")
             if result['manufacturers_created']:
                 msg += f" {len(result['manufacturers_created'])} manufacturer(s) added."
             if not_manufacturers:
@@ -8309,7 +8527,7 @@ def storage_import():
         except Exception as e:
             db.rollback()
             flash(f"Import failed, nothing was saved: {e}", "error")
-            return redirect(url_for('storage_import'))
+            return redirect(back)
         finally:
             cursor.close()
             db.close()
@@ -8323,24 +8541,27 @@ def storage_import():
     f = request.files.get('excel_file')
     if not f or f.filename == '':
         flash("Please choose a file to import.", "error")
-        return redirect(url_for('storage_import'))
+        return redirect(back)
 
     file_bytes = f.read()
     try:
         rows, meta = parse_inventory_file(f.filename, file_bytes)
     except Exception as e:
         flash(f"Could not read that file: {e}", "error")
-        return redirect(url_for('storage_import'))
+        return redirect(back)
 
     if not rows:
         flash("No item rows were found in that file. Check that it has an item "
               "code column and a stock column.", "error")
-        return redirect(url_for('storage_import'))
+        return redirect(back)
 
     db = get_db()
     cursor = db.cursor(dictionary=True)
+    take = None
     try:
         summary = preview_inventory_import(cursor, rows)
+        if mode == STOCK_TAKE:
+            take = preview_stock_take(cursor, rows)
     finally:
         cursor.close()
         db.close()
@@ -8352,7 +8573,8 @@ def storage_import():
     return render_template('storage_import.html',
                            preview=summary, meta=meta, token=token,
                            filename=f.filename, default_location=default_location,
-                           sample=rows[:15])
+                           sample=rows[:15], mode=mode, modes=IMPORT_MODES, take=take,
+                           take_remark=remark, zero_missing=zero_missing)
 
 
 # ─── STORAGE LIST ───────────────────────────────────────

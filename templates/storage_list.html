@@ -5,7 +5,8 @@
     <div style="display:flex; gap:8px; align-items:center;">
         <a href="/unit-conversions" class="btn btn-secondary" style="text-decoration:none;">⚖ Unit Conversions</a>
         <a href="/storage/export?search={{ search }}&stock={{ stock }}" class="btn btn-secondary" style="text-decoration:none;">⬇ Export Excel</a>
-        <a href="/storage/import" class="btn btn-secondary" style="text-decoration:none;">📥 Import Excel</a>
+        <a href="/storage/import?mode=receipt" class="btn btn-secondary" style="text-decoration:none;" title="Adds the file quantities to current stock">📥 Stock Receipt Import</a>
+        <a href="/storage/import?mode=stocktake" class="btn btn-secondary" style="text-decoration:none;" title="Replaces current stock with the counted quantities">📋 Stock Take Import</a>
         <a href="/storage/add" class="btn btn-primary" style="text-decoration:none;">+ New Storage Entry</a>
     </div>
 </div>

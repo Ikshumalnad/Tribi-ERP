@@ -1,12 +1,26 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="breadcrumb">
-    <a href="/">Dashboard</a> / <a href="/storage">Storage</a> / Import
+    <a href="/">Dashboard</a> / <a href="/storage">Storage</a> / {{ modes[mode].name }}
 </div>
 
 <div class="page-header" style="display:flex; justify-content:space-between; align-items:center;">
-    <h1>Import Store Inventory</h1>
+    <h1>{{ modes[mode].icon }} {{ modes[mode].name }}</h1>
     <a href="/storage" class="btn-outline">← Back</a>
+</div>
+
+{# The two imports read the same file the same way; only the quantity differs. #}
+<div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px; max-width:860px;">
+    {% for key, m in modes.items() %}
+    {% set on = key == mode %}
+    <a href="/storage/import?mode={{ key }}"
+       style="flex:1; min-width:260px; text-decoration:none; padding:12px 16px; border-radius:10px;
+              border:2px solid {{ '#1a2e4a' if on else '#e2e8f0' }}; background:{{ '#f1f5f9' if on else '#fff' }};
+              {% if preview and not on %}pointer-events:none; opacity:.55;{% endif %}">
+        <div style="font-weight:700; color:#1a2e4a; font-size:14px;">{{ m.icon }} {{ m.name }}{% if on %} <span style="font-size:11px; color:#0d9488;">● selected</span>{% endif %}</div>
+        <div style="font-size:12px; color:#475569; margin-top:3px;">{{ m.short|capitalize }}.</div>
+    </a>
+    {% endfor %}
 </div>
 
 {% with messages = get_flashed_messages(with_categories=true) %}
@@ -20,6 +34,7 @@
 <div class="form-card" style="max-width:720px;">
     <form method="post" action="/storage/import" enctype="multipart/form-data">
         <input type="hidden" name="stage" value="preview">
+        <input type="hidden" name="mode" value="{{ mode }}">
 
         <div class="form-group" style="margin-bottom:20px;">
             <label style="font-weight:600;">Inventory file (.xls or .xlsx) <span class="required">*</span></label>
@@ -36,9 +51,32 @@
             <input type="text" name="default_location" class="input-field" value="Main Store"
                    placeholder="e.g. Main Store" style="width:100%; box-sizing:border-box;">
             <div style="font-size:12px; color:#64748b; margin-top:6px;">
+                {% if mode == 'stocktake' %}
+                Used only for items that have no storage record yet and no location in the file.
+                A blank location cell never changes an item's current location.
+                {% else %}
                 Used only for rows where the file gives no location. Clear it to leave those rows without one.
+                {% endif %}
             </div>
         </div>
+
+        {% if mode == 'stocktake' %}
+        <div class="form-group" style="margin-bottom:20px;">
+            <label style="font-weight:600;">Remark for this stock take <span class="required">*</span></label>
+            <input type="text" name="take_remark" class="input-field" value="{{ default_remark }}" required maxlength="500"
+                   placeholder="e.g. Stock take Dec 2026" style="width:100%; box-sizing:border-box;">
+            <div style="font-size:12px; color:#64748b; margin-top:6px;">
+                Saved in the stock adjustment history against every quantity this changes.
+            </div>
+        </div>
+        <div class="form-group" style="margin-bottom:24px;">
+            <label style="display:flex; gap:10px; align-items:flex-start; justify-content:flex-start; cursor:pointer; font-weight:400; text-align:left;">
+                <input type="checkbox" name="zero_missing" value="1" style="width:16px; height:16px; flex:0 0 16px; margin:3px 0 0;">
+                <span style="flex:1;"><strong>Set items that are not in the file to 0</strong><br>
+                <span style="font-size:12px; color:#64748b;">Tick only for a full count of the whole store. Left unticked, items the file does not mention keep their stock.</span></span>
+            </label>
+        </div>
+        {% endif %}
 
         <button type="submit" class="btn-primary" style="padding:10px 24px; font-weight:600;">Read file and preview →</button>
     </form>
@@ -67,7 +105,14 @@
         <li><strong>GRN Qty, Issued Qty, Rate and Value are ignored</strong> — they are movements and money, not a stock balance.</li>
         <li><strong>MPN splits on a spaced hyphen.</strong> <code>Keltron - SA1011EMAS</code> gives manufacturer <em>Keltron</em>, part <em>SA1011EMAS</em>. A part number containing hyphens, like <code>ACPL-M61L-060E</code>, is left whole.</li>
         <li><strong>Missing manufacturers and units are created.</strong> <code>num</code> becomes <code>pcs</code>, <code>mts</code> becomes <code>m</code>, <code>kgs</code> becomes <code>kg</code>.</li>
+        {% if mode == 'stocktake' %}
+        <li><strong>Quantities replace</strong> what each item holds now. <code>0</code> means counted and none found; a <strong>blank</strong> quantity means not counted, and that item's stock is left as it is.</li>
+        <li><strong>An item listed twice</strong> (counted in two places) gets the counts added together.</li>
+        <li><strong>A location in the file replaces</strong> the item's current location; a blank cell keeps it.</li>
+        {% else %}
         <li><strong>Quantities are added</strong> to whatever the item already holds.</li>
+        {% endif %}
+        <li><strong>Description, MPN and manufacturer follow the file</strong> in both imports; a blank cell never erases one.</li>
     </ul>
 </div>
 
@@ -169,7 +214,91 @@
     </div>
 </div>
 
-{% if preview.items_with_stock %}
+{% if mode == 'stocktake' %}
+<div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+    <div style="flex:1; min-width:130px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:14px;">
+        <div style="font-size:11px; color:#1d4ed8; text-transform:uppercase; letter-spacing:0.5px;">Quantities to change</div>
+        <div style="font-size:20px; font-weight:700; color:#1d4ed8;">{{ take.changes|length }}</div>
+        <div style="font-size:12px; color:#475569;">{{ take.up }} up · {{ take.down }} down</div>
+    </div>
+    <div style="flex:1; min-width:130px; background:#fff; border:1px solid #e2e8f0; border-radius:8px; padding:14px;">
+        <div style="font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">Already right</div>
+        <div style="font-size:20px; font-weight:700; color:#1e293b;">{{ take.unchanged }}</div>
+    </div>
+    <div style="flex:1; min-width:130px; background:#fff; border:1px solid #e2e8f0; border-radius:8px; padding:14px;">
+        <div style="font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">No count (left as is)</div>
+        <div style="font-size:20px; font-weight:700; color:#1e293b;">{{ take.not_counted }}</div>
+    </div>
+    <div style="flex:1; min-width:160px; background:#fff; border:1px solid #e2e8f0; border-radius:8px; padding:14px;">
+        <div style="font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">Stock of counted items</div>
+        <div style="font-size:15px; font-weight:700; color:#1e293b;">{{ take.current_total|qty }} → {{ take.new_total|qty }}</div>
+    </div>
+</div>
+
+<div class="alert" style="background:#eff6ff; border:1px solid #93c5fd; color:#1e3a8a;">
+    <strong>Quantities in the file replace current stock.</strong>
+    Remark saved with every change: <strong>“{{ take_remark }}”</strong>.
+    {% if take.moved %} {{ take.moved }} item location(s) will also change.{% endif %}
+    {% if zero_missing %}
+        <div style="margin-top:6px; color:#b91c1c;"><strong>{{ take.missing|length }} item(s) not in the file will be set to 0</strong>
+        ({{ take.missing_qty|qty }} in total).</div>
+    {% elif take.missing %}
+        <div style="margin-top:6px;">{{ take.missing|length }} item(s) holding stock are not in the file and will keep their stock.</div>
+    {% endif %}
+</div>
+
+{% if take.below_reserved %}
+<div class="alert" style="background:#fffbeb; border:1px solid #fcd34d; color:#92400e;">
+    <strong>{{ take.below_reserved|length }} item(s) were counted below what is reserved for work orders.</strong>
+    Their available stock will show 0 until the reservations are released or issued.
+    {% for x in take.below_reserved[:10] %}<code>{{ x.item_code }}</code> (count {{ x.count|qty }}, reserved {{ x.reserved|qty }}){% if not loop.last %}, {% endif %}{% endfor %}{% if take.below_reserved|length > 10 %} and {{ take.below_reserved|length - 10 }} more{% endif %}.
+</div>
+{% endif %}
+
+{% if take.changes %}
+<details open style="margin-bottom:16px;">
+    <summary style="cursor:pointer; font-weight:600; color:#1a2e4a; font-size:14px; margin-bottom:8px;">
+        Quantities that will change{% if take.changes|length > 50 %} (largest 50 of {{ take.changes|length }}){% endif %}
+    </summary>
+    <div class="table-wrapper" style="max-height:380px; overflow:auto;">
+        <table class="data-table" style="font-size:13px;">
+            <thead><tr><th>Item Code</th><th>Description</th><th style="text-align:right;">In system</th><th style="text-align:right;">Counted</th><th style="text-align:right;">Difference</th></tr></thead>
+            <tbody>
+            {% for c in take.changes[:50] %}
+                <tr>
+                    <td><strong>{{ c.item_code }}</strong>{% if c.new_item %} <span style="font-size:11px; color:#166534;">new item</span>{% endif %}</td>
+                    <td>{{ c.desc[:70] }}</td>
+                    <td style="text-align:right;">{{ c.was|qty }} {{ c.unit }}</td>
+                    <td style="text-align:right; font-weight:600;">{{ c.now|qty }} {{ c.unit }}</td>
+                    <td style="text-align:right; font-weight:600; color:{{ '#047857' if c.diff > 0 else '#b91c1c' }};">{{ '+' if c.diff > 0 else '' }}{{ c.diff|qty }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
+
+{% if take.missing %}
+<details style="margin-bottom:16px;">
+    <summary style="cursor:pointer; font-weight:600; color:#1a2e4a; font-size:14px;">
+        Items holding stock that are not in the file ({{ take.missing|length }}){% if zero_missing %} — will be set to 0{% endif %}
+    </summary>
+    <div class="table-wrapper" style="max-height:300px; overflow:auto; margin-top:8px;">
+        <table class="data-table" style="font-size:13px;">
+            <thead><tr><th>Item Code</th><th>Description</th><th style="text-align:right;">In system</th></tr></thead>
+            <tbody>
+            {% for m in take.missing[:200] %}
+                <tr><td><strong>{{ m.item_code }}</strong></td><td>{{ (m.item_desc or '')[:70] }}</td><td style="text-align:right;">{{ m.qty|qty }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% if take.missing|length > 200 %}<div style="font-size:12px; color:#64748b; padding:6px;">and {{ take.missing|length - 200 }} more.</div>{% endif %}
+    </div>
+</details>
+{% endif %}
+
+{% elif preview.items_with_stock %}
 <div class="alert alert-warning" style="background:#fffbeb; border:1px solid #fcd34d; color:#92400e;">
     <strong>Quantities are added to existing stock.</strong>
     {{ preview.items_with_stock }} item(s) in this file already hold stock
@@ -190,6 +319,11 @@
 <input type="hidden" name="token" value="{{ token }}">
 <input type="hidden" name="filename" value="{{ filename }}">
 <input type="hidden" name="default_location" value="{{ default_location }}">
+<input type="hidden" name="mode" value="{{ mode }}">
+{% if mode == 'stocktake' %}
+<input type="hidden" name="take_remark" value="{{ take_remark }}">
+{% if zero_missing %}<input type="hidden" name="zero_missing" value="1">{% endif %}
+{% endif %}
 
 {% if preview.new_manufacturers %}
 {% set suspect_count = preview.new_manufacturers|selectattr('suspicious')|list|length %}
@@ -293,7 +427,8 @@
         {% for code, n in preview.duplicates.items() %}<code>{{ code }}</code> ×{{ n }}{% if not loop.last %}, {% endif %}{% endfor %}
     </div>
     <p style="font-size:12px; color:#991b1b; margin-top:8px; margin-bottom:0;">
-        Their quantities will each be added, so the item ends up with the combined total.
+        {% if mode == 'stocktake' %}Their counts are added together (counted in more than one place), and that total becomes the stock.
+        {% else %}Their quantities will each be added, so the item ends up with the combined total.{% endif %}
     </p>
 </div>
 {% endif %}
@@ -304,7 +439,7 @@
         <thead>
             <tr>
                 <th>Item Code</th><th>Description</th><th>Unit</th>
-                <th>Manufacturer</th><th>MPN</th><th>MPN cell in file</th><th>Location</th><th>Qty to add</th>
+                <th>Manufacturer</th><th>MPN</th><th>MPN cell in file</th><th>Location</th><th>{{ 'Counted' if mode == 'stocktake' else 'Qty to add' }}</th>
             </tr>
         </thead>
         <tbody>
@@ -317,7 +452,7 @@
                 <td>{{ r.mpn or '—' }}</td>
                 <td style="color:#94a3b8; font-family:monospace; font-size:12px;">{{ r.mpn_raw or '—' }}</td>
                 <td>{{ r.location or '—' }}</td>
-                <td style="font-weight:600;">{{ r.qty|qty }}</td>
+                <td style="font-weight:600;">{% if mode == 'stocktake' and r.qty_blank %}<span style="color:#94a3b8; font-weight:400;">not counted</span>{% else %}{{ r.qty|qty }}{% endif %}</td>
             </tr>
         {% endfor %}
         </tbody>
@@ -327,9 +462,10 @@
 <div style="display:flex; gap:12px; align-items:center;">
     <button type="submit" class="btn-primary" style="padding:10px 24px; font-weight:600;"
             onclick="this.disabled=true; this.innerText='Importing\u2026'; this.form.submit();">
-        Import {{ preview.total_rows }} row(s)
+        {% if mode == 'stocktake' %}Apply stock take ({{ take.changes|length }} change{{ '' if take.changes|length == 1 else 's' }}{% if zero_missing and take.missing %}, {{ take.missing|length }} set to 0{% endif %})
+        {% else %}Import {{ preview.total_rows }} row(s){% endif %}
     </button>
-    <a href="/storage/import" class="btn-outline" style="padding:10px 20px;">Choose a different file</a>
+    <a href="/storage/import?mode={{ mode }}" class="btn-outline" style="padding:10px 20px;">Choose a different file</a>
 </div>
 </form>
 
