@@ -5908,6 +5908,23 @@ def company_settings_cached():
 app.jinja_env.globals['currency_symbol'] = lambda code: currency_display(code)['web']
 
 
+def static_rel(filename, **values):
+    """A link to a file in static/, written relative to the page.
+
+    "/static/style.css" only works under /ERP if the web server in front
+    rewrites it to "/ERP/static/style.css"; when it does not, every page loses
+    its stylesheet and logo. "../static/style.css", worked out from how deep
+    the page is, reaches the same file at the root of a PC and under any
+    folder on the server, with nothing to rewrite.
+    """
+    url = url_for('static', filename=filename, **values)
+    depth = max(request.path.count('/') - 1, 0)
+    return ('../' * depth) + url.lstrip('/')
+
+
+app.jinja_env.globals['static_rel'] = static_rel
+
+
 def refresh_po_status(cursor, po_id):
     """Recompute po_items.status and po_status from the GRNs against this PO.
 
@@ -10701,14 +10718,22 @@ def keep_redirects_in_folder(response):
     if not location:
         return response
     prefix = url_prefix()
-    if not prefix:
-        return response
     from urllib.parse import urlsplit, urlunsplit
     parts = urlsplit(location)
     if parts.netloc and parts.netloc != request.host:
         return response                      # somewhere else entirely
     path = parts.path
     if not path.startswith('/') or path.startswith('//'):
+        return response
+    if not prefix:
+        # Folder not known (no TRIBI_URL_PREFIX, no header, no cookie yet --
+        # someone's very first visit). A redirect written relative to the
+        # page the browser asked for stays in whatever folder that page was
+        # in: "/login" from "/ERP/" becomes "login", which the browser reads
+        # as /ERP/login. On a PC at the root it is the same address as before.
+        depth = max(request.path.count('/') - 1, 0)
+        rel = ('../' * depth) + path.lstrip('/')
+        response.headers['Location'] = urlunsplit(('', '', rel or './', parts.query, parts.fragment))
         return response
     if path == prefix or path.startswith(prefix + '/'):
         return response                      # already inside the folder
