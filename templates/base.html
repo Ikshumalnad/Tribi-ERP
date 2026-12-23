@@ -46,7 +46,7 @@
                 {{ nav_link('/settings', '⚙️ Settings', ['/settings']) }}
                 <a href="/logout" class="nav-logout">Logout</a>
             {% else %}
-                Tribi Systems
+                {{ company.display_name }}
             {% endif %}
         </div>
     </nav>

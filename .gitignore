@@ -5,3 +5,4 @@ __pycache__/
 scratch/
 .secret_key
 tribi_errors.log
+.db_password

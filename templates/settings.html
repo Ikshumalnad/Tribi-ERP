@@ -120,6 +120,35 @@
     </div>
 </div>
 
+<!-- Company Details Card -->
+<div id="company" style="background: #fff; border: 1px solid #e0e0e0; border-radius: 10px; padding: 24px; margin-bottom: 28px; box-shadow: 0 2px 4px rgba(0,0,0,0.03);">
+    <div style="border-bottom: 1px solid #eee; padding-bottom: 12px; margin-bottom: 20px;">
+        <h3 style="font-size: 16px; font-weight: 600; color: #1a2e4a; margin-bottom: 4px;">🏢 Company Details</h3>
+        <p style="font-size: 13px; color: #64748b; margin: 0;">
+            Printed on every Purchase Order (header, GSTIN, signature box and default terms) and shown on the dashboard.
+            {% if session.get('role') != 'admin' %}<strong>Only an administrator can change these.</strong>{% endif %}
+        </p>
+    </div>
+    <form method="POST" action="/settings/company">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; margin-bottom: 20px;">
+            {% for key, label, default, multi in company_fields %}
+            <div class="form-group" style="{% if multi %}grid-column: 1 / -1;{% endif %}">
+                <label style="font-weight: 600; font-size: 13px;">{{ label }}{% if key == 'legal_name' %} <span style="color:red;">*</span>{% endif %}</label>
+                {% if multi %}
+                <textarea name="company_{{ key }}" class="input-field" rows="{{ 4 if key == 'address' else 3 }}" style="width: 100%;" {% if session.get('role') != 'admin' %}readonly{% endif %}>{{ company_values[key] }}</textarea>
+                {% else %}
+                <input type="text" name="company_{{ key }}" class="input-field" value="{{ company_values[key] }}" style="width: 100%;"
+                       {% if key == 'legal_name' %}required{% endif %} {% if key == 'gstin' %}maxlength="15"{% endif %} {% if session.get('role') != 'admin' %}readonly{% endif %}>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% if session.get('role') == 'admin' %}
+        <button type="submit" class="btn btn-primary">Save Company Details</button>
+        {% endif %}
+    </form>
+</div>
+
 <!-- Policy Number & Insurance Configuration Card -->
 <div style="background: #fff; border: 1px solid #e0e0e0; border-radius: 10px; padding: 24px; margin-bottom: 28px; box-shadow: 0 2px 4px rgba(0,0,0,0.03);">
     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #eee; padding-bottom: 12px; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">

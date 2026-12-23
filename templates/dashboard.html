@@ -66,7 +66,7 @@
             <div class="greet-text">
                 <div class="greet-hello"><span id="greetingText">{{ greeting }}</span>,</div>
                 <h1 class="greet-name">{{ session.get('full_name') or session.get('username') or 'User' }}</h1>
-                <div class="greet-org">Tribi Systems Pvt. Ltd. <span class="dot">·</span> Bengaluru</div>
+                <div class="greet-org">{{ company.display_name }}{% if company.city %} <span class="dot">·</span> {{ company.city }}{% endif %}</div>
             </div>
             <div class="greet-when">
                 <div class="greet-day" id="greetDay">{{ now.strftime('%A') }}</div>

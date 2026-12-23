@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.q'
+APP_VERSION = '1.1.r'
 
 # Decimal places kept on every quantity.
 #
@@ -179,11 +179,31 @@ _DO_NOT_STUFF_RE = re.compile(r'do\s*not\s*(stuff|populate|place|mount|fit)', re
 #
 # A wrong port fails loudly at the first query, which is the right way for it
 # to fail.
+#
+# The PASSWORD is never written in this file (the repository is public). It
+# comes from, in order:
+#   1. the TRIBI_DB_PASSWORD environment variable, or
+#   2. a file called .db_password beside this one, holding just the password
+#      (listed in .gitignore, so it is never committed).
+# With neither, the app starts and says so, and the first query fails.
+def _db_password():
+    if os.environ.get('TRIBI_DB_PASSWORD') is not None:
+        return os.environ['TRIBI_DB_PASSWORD']
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.db_password')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return fh.read().strip()
+    except OSError:
+        print("WARNING: no database password set. Set TRIBI_DB_PASSWORD, or put the "
+              "password in a file called .db_password next to app.py.")
+        return ''
+
+
 DB_CONFIG = {
     'host': os.environ.get('TRIBI_DB_HOST', "localhost"),
     'port': int(os.environ.get('TRIBI_DB_PORT', 3306)),
     'user': os.environ.get('TRIBI_DB_USER', "root"),
-    'password': os.environ.get('TRIBI_DB_PASSWORD', "srigowri"),
+    'password': _db_password(),
     'database': os.environ.get('TRIBI_DB_NAME', "tribi_db"),
     'charset': "utf8mb4",
     'collation': "utf8mb4_unicode_ci",
@@ -2856,6 +2876,7 @@ def purchase_order_po_pdf(po_id):
     policy_line_text = get_setting('policy_line_text',
                                    'COVERED UNDER NEW INDIA ASSURANCE POLICY NO. '
                                    '67020021200200000030', cursor=cursor)
+    company = company_settings(cursor)
 
     cursor.close()
     db.close()
@@ -2878,11 +2899,12 @@ def purchase_order_po_pdf(po_id):
     # Override approved_by and approved_date dynamically for approval preview if not approved in DB yet
     if mode == 'approve' and not po.get('approved_by'):
         from datetime import date
-        po['approved_by'] = session.get('full_name') or session.get('username') or 'admin'
+        po['approved_by'] = session.get('full_name') or session.get('username')
         po['approved_date'] = date.today()
 
     from po_invoice_pdf import build_po_pdf
-    pdf_buffer = build_po_pdf(po, po_items, po, custom_terms=custom_terms, payment_terms=payment_terms, hide_signature=hide_signature, policy_line=policy_line_text)
+    pdf_buffer = build_po_pdf(po, po_items, po, custom_terms=custom_terms, payment_terms=payment_terms, hide_signature=hide_signature, policy_line=policy_line_text,
+                              company=company, current_user=session.get('full_name') or session.get('username'))
 
     clean_num = str(po['formatted_po_number']).replace('/', '_')
     filename = f"PO_{clean_num}.pdf"
@@ -3047,6 +3069,15 @@ def purchase_order_edit(po_id):
         flash("This Purchase Order is locked. Unlock it to edit/amend.", "error")
         return redirect(url_for('purchase_order_detail', po_id=po_id))
 
+    # A cancelled or short-closed PO is finished. Saving the edit form used to
+    # turn it straight back into a Draft; reopening is a deliberate step.
+    if po['po_status'] in ('Cancelled', SHORT_CLOSED_STATUS):
+        cursor.close()
+        db.close()
+        flash("This Purchase Order is " + po['po_status'] + " and cannot be edited."
+              + (" Reopen it first." if po['po_status'] == SHORT_CLOSED_STATUS else ""), "error")
+        return redirect(url_for('purchase_order_detail', po_id=po_id))
+
     # We do NOT update the DB status to 'Draft' on GET, we just override it locally 
     # so the edit page selects 'Draft'. The actual database status remains 'Approved' 
     # until they save the form (POST).
@@ -3074,19 +3105,22 @@ def purchase_order_edit(po_id):
         vendor_id = request.form['vendor_id']
         date_raised = request.form.get('date_raised') or None
         remarks = request.form.get('remarks') or None
-        po_status = request.form.get('po_status') or 'Draft'
-        # An amended PO goes back through Lock -> Review -> Approve, whether
-        # or not goods have arrived against it -- the same rule for every
-        # approved PO. Nothing about the receipts is lost: approving it again
-        # works its status out from the GRNs (Partially Received / Received).
-        
-        reviewed_date = request.form.get('reviewed_date') or None
-        reviewed_by = request.form.get('reviewed_by') or None
-        approved_date = request.form.get('approved_date') or None
-        approved_by = request.form.get('approved_by') or None
-        cancelled_by = request.form.get('cancelled_by') or None
-        cancel_type = request.form.get('cancel_type') or None
-        cancelled_at = request.form.get('cancelled_at') or None
+        # Every save of this form leaves the PO as a Draft that has to go
+        # through Lock -> Review -> Approve again -- whatever the form sends.
+        # The status, reviewer and approver used to be taken from the form,
+        # so an amendment could be saved straight as "Approved" under any
+        # name. Nothing about the receipts is lost: approving it again works
+        # its status out from the GRNs (Partially Received / Received).
+        po_status = 'Draft'
+        reviewed_date = None
+        reviewed_by = None
+        # Who approved the previous revision stays on record until the next
+        # approval replaces it; a Draft never prints a signature.
+        approved_date = po.get('approved_date')
+        approved_by = po.get('approved_by')
+        cancelled_by = po.get('cancelled_by')
+        cancel_type = po.get('cancel_type')
+        cancelled_at = po.get('cancelled_at')
 
         # Determine version update:
         # Increment version only if previous status was 'Approved'
@@ -3288,12 +3322,19 @@ def purchase_order_review(po_id):
     from datetime import date
     db = get_db()
     cursor = db.cursor()
-    reviewer = session.get('full_name') or session.get('username') or 'admin'
+    reviewer = session.get('full_name') or session.get('username')
+    # Same rule as the button: a locked PO that is still a Draft.
     cursor.execute("""
         UPDATE purchase_order 
         SET po_status = 'Reviewed', reviewed_date = %s, reviewed_by = %s
-        WHERE po_id = %s
+        WHERE po_id = %s AND is_locked = 1 AND po_status IN ('Draft', 'Open')
     """, (date.today(), reviewer, po_id))
+    if cursor.rowcount == 0:
+        db.rollback()
+        cursor.close()
+        db.close()
+        flash("Only a locked Draft Purchase Order can be reviewed. Press Lock first.", "error")
+        return redirect(url_for('purchase_order_detail', po_id=po_id))
     db.commit()
     cursor.close()
     db.close()
@@ -3308,15 +3349,22 @@ def purchase_order_approve(po_id):
         flash("You do not have authority to approve this Purchase Order.", "error")
         return redirect(url_for('purchase_order_detail', po_id=po_id))
         
-    approver = session.get('full_name') or session.get('username') or 'admin'
+    approver = session.get('full_name') or session.get('username')
     from datetime import date
     db = get_db()
     cursor = db.cursor()
+    # Same rule as the button: Lock -> Review -> Approve, in that order.
     cursor.execute("""
         UPDATE purchase_order 
         SET po_status = 'Approved', approved_date = %s, approved_by = %s
-        WHERE po_id = %s
+        WHERE po_id = %s AND is_locked = 1 AND po_status = 'Reviewed'
     """, (date.today(), approver, po_id))
+    if cursor.rowcount == 0:
+        db.rollback()
+        cursor.close()
+        db.close()
+        flash("Only a locked, reviewed Purchase Order can be approved: press Lock, then Review, then Approve.", "error")
+        return redirect(url_for('purchase_order_detail', po_id=po_id))
     # A PO approved again after an amendment may already have deliveries:
     # read its status off the GRNs rather than leaving it at Approved.
     dict_cursor = db.cursor(dictionary=True)
@@ -5803,6 +5851,61 @@ PO_APPROVED_FAMILY = _PO_AUTO_STATUSES
 PO_RECEIVABLE_STATUSES = ('Approved', 'Partially Received')
 app.jinja_env.globals['PO_APPROVED_FAMILY'] = PO_APPROVED_FAMILY
 app.jinja_env.globals['PO_RECEIVABLE_STATUSES'] = PO_RECEIVABLE_STATUSES
+
+
+# ─── COMPANY DETAILS (Settings -> Company details) ─────────
+# Printed on every PO and shown on the dashboard. Until something is saved in
+# Settings, the values the PO carried before are used, so nothing changes on
+# the day this is deployed.
+from po_invoice_pdf import DEFAULT_COMPANY, currency_display  # noqa: E402
+
+COMPANY_FIELDS = [
+    # key            label                                  default                         multi-line
+    ('legal_name',   'Legal name (PO header and signature)', DEFAULT_COMPANY['legal_name'],  False),
+    ('address',      'Registered address (one line per row)', DEFAULT_COMPANY['address'],    True),
+    ('gstin',        'GSTIN',                                 DEFAULT_COMPANY['gstin'],       False),
+    ('state',        'State',                                 DEFAULT_COMPANY['state'],       False),
+    ('state_code',   'State code',                            DEFAULT_COMPANY['state_code'],  False),
+    ('item_code_label', 'Name before item codes on the PO (when a line has no MPN)', DEFAULT_COMPANY['item_code_label'], False),
+    ('default_terms', 'Default terms & conditions (one per row)', DEFAULT_COMPANY['default_terms'], True),
+    ('display_name', 'Name on the dashboard',                 'Tribi Systems Pvt. Ltd.',      False),
+    ('city',         'City on the dashboard',                 'Bengaluru',                    False),
+]
+
+
+def company_settings(cursor=None):
+    own = None
+    if cursor is None:
+        own = get_db()
+        cursor = own.cursor(dictionary=True)
+    try:
+        out = {}
+        for key, _label, default, _multi in COMPANY_FIELDS:
+            val = get_setting(f'company_{key}', None, cursor=cursor)
+            out[key] = default if val in (None, '') else val
+        return out
+    finally:
+        if own is not None:
+            cursor.close()
+            own.close()
+
+
+_company_cache = {'at': 0.0, 'value': None}
+
+
+def company_settings_cached():
+    """For page chrome on every request: read at most once a minute."""
+    import time as _t
+    if _company_cache['value'] is None or _t.time() - _company_cache['at'] > 60:
+        try:
+            _company_cache['value'] = company_settings()
+        except Exception:
+            _company_cache['value'] = {k: d for k, _l, d, _m in COMPANY_FIELDS}
+        _company_cache['at'] = _t.time()
+    return _company_cache['value']
+
+
+app.jinja_env.globals['currency_symbol'] = lambda code: currency_display(code)['web']
 
 
 def refresh_po_status(cursor, po_id):
@@ -9977,7 +10080,16 @@ def seed_admin_user():
         cursor.execute("SELECT COUNT(*) as cnt FROM users")
         row = cursor.fetchone()
         if row and row['cnt'] == 0:
-            hashed = generate_password_hash('admin')
+            # A brand-new database gets one administrator. Its password is
+            # TRIBI_ADMIN_PASSWORD if set, otherwise a random one printed
+            # once in the console -- never the old admin / admin.
+            first_password = os.environ.get('TRIBI_ADMIN_PASSWORD') or secrets.token_urlsafe(9)
+            if not os.environ.get('TRIBI_ADMIN_PASSWORD'):
+                print("=" * 60)
+                print("New database: created user 'admin' with password: " + first_password)
+                print("Sign in and change it under Settings -> Users.")
+                print("=" * 60)
+            hashed = generate_password_hash(first_password)
             cursor.execute("""
                 INSERT INTO users (username, password_hash, full_name, role, is_active)
                 VALUES (%s, %s, %s, %s, 1)
@@ -10725,6 +10837,11 @@ def _static_stamp():
 
 
 @app.context_processor
+def inject_company():
+    return {'company': company_settings_cached()}
+
+
+@app.context_processor
 def inject_global_policy_alert():
     try:
         policy_exp_date_str = get_setting('policy_expiration_date', '2026-12-31')
@@ -10770,11 +10887,13 @@ def settings():
     
     # Read while the connection is still open.
     numbering = numbering_summary(cursor)
+    company_values = company_settings(cursor)
 
     cursor.close()
     db.close()
     return render_template('settings.html', users_list=users_list, fy=fy_settings,
-                           policy=policy_settings, numbering=numbering)
+                           policy=policy_settings, numbering=numbering,
+                           company_fields=COMPANY_FIELDS, company_values=company_values)
 
 
 def numbering_summary(cursor):
@@ -11037,6 +11156,42 @@ def settings_financial_year():
     return redirect(url_for('settings'))
 
 
+@app.route('/settings/company', methods=['POST'])
+def settings_company():
+    if session.get('role') != 'admin':
+        flash('Only an administrator can change the company details.', 'error')
+        return redirect(url_for('settings'))
+    values, problems = {}, []
+    for key, label, _default, multi in COMPANY_FIELDS:
+        raw = request.form.get(f'company_{key}') or ''
+        if multi:
+            val = '\n'.join(' '.join(l.split()) for l in raw.splitlines() if l.strip())
+        else:
+            val = ' '.join(raw.split())
+        values[key] = val
+    if not values['legal_name']:
+        problems.append('The legal name cannot be empty — it heads every PO.')
+    if values['gstin'] and not re.fullmatch(r'[0-9A-Z]{15}', values['gstin'].upper()):
+        problems.append('A GSTIN is 15 letters and digits.')
+    if values['state_code'] and not re.fullmatch(r'\d{1,2}', values['state_code']):
+        problems.append('The state code is a number, like 29.')
+    if problems:
+        for msg in problems:
+            flash(msg, 'error')
+        return redirect(url_for('settings') + '#company')
+    values['gstin'] = values['gstin'].upper()
+    db = get_db()
+    cursor = db.cursor(dictionary=True)
+    for key, val in values.items():
+        set_setting(f'company_{key}', val, cursor=cursor)
+    db.commit()
+    cursor.close()
+    db.close()
+    _company_cache['value'] = None
+    flash('Company details saved. New POs and PDFs use them from now on.', 'success')
+    return redirect(url_for('settings') + '#company')
+
+
 @app.route('/settings/policy', methods=['POST'])
 def settings_policy():
     policy_line_text = (request.form.get('policy_line_text') or '').strip()
@@ -11263,7 +11418,12 @@ if __name__ == '__main__':
     if ERROR_LOG_PATH:
         print(f"Errors will be written to {ERROR_LOG_PATH}")
 
-    print(f"Starting Tribi ERP — debug {'ON' if debug_mode else 'off'}")
-    app.run(host='0.0.0.0', port=5000, debug=debug_mode, use_evalex=False)
+    host = os.environ.get('TRIBI_HOST', '0.0.0.0')
+    try:
+        port = int(os.environ.get('TRIBI_PORT', 5000))
+    except ValueError:
+        port = 5000
+    print(f"Starting Tribi ERP on {host}:{port} — debug {'ON' if debug_mode else 'off'}")
+    app.run(host=host, port=port, debug=debug_mode, use_evalex=False)
 
 #

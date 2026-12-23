@@ -58,23 +58,13 @@
                 <div id="currencyNote" style="font-size: 11px; color: #64748b; margin-top: 4px;"></div>
             </div>
 
-            {% if is_amend %}
             <div class="form-group">
-                <label>PO Status <span style="color:red;">*</span></label>
-                <select name="po_status" required id="poStatusSelect" onchange="toggleStatusSections()">
-                    <option value="Draft" {% if po.po_status == 'Draft' %}selected{% endif %}>Draft</option>
-                    <option value="Open" {% if po.po_status == 'Open' %}selected{% endif %}>Open</option>
-                    <option value="Reviewed" {% if po.po_status == 'Reviewed' %}selected{% endif %}>Reviewed</option>
-                    <option value="Approved" {% if po.po_status == 'Approved' %}selected{% endif %}>Approved</option>
-                    <option value="Partially Received" {% if po.po_status == 'Partially Received' %}selected{% endif %}>Partially Received</option>
-                    <option value="Received" {% if po.po_status == 'Received' %}selected{% endif %}>Received</option>
-                    <option value="Closed" {% if po.po_status == 'Closed' %}selected{% endif %}>Closed</option>
-                    <option value="Cancelled" {% if po.po_status == 'Cancelled' %}selected{% endif %}>Cancelled</option>
-                </select>
+                <label>PO Status</label>
+                <div style="padding:8px 0; font-size:14px; color:#334155;">
+                    Saved as <strong>Draft</strong>{% if is_amend %} — it then needs Lock → Review → Approve again{% endif %}.
+                </div>
+                <input type="hidden" name="po_status" value="Draft">
             </div>
-            {% else %}
-            <input type="hidden" name="po_status" value="Draft">
-            {% endif %}
         </div>
 
         {% include "_po_vendor_card.html" %}
@@ -104,53 +94,11 @@
             <button type="button" class="btn btn-success add-item-btn" onclick="addItemAndFocus()">+ Add Item</button>
         </div>
 
-        {% if is_amend %}
-        <!-- Review & Approval Information Section -->
-        <div id="reviewApprovalSection">
-            <h3 style="font-size: 15px; font-weight: 600; color: #1a2e4a; margin-top: 24px; margin-bottom: 16px; border-bottom: 1px solid #e0e0e0; padding-bottom: 6px;">
-                Review & Approval Information
-            </h3>
-            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-bottom: 24px;">
-                <div class="form-group">
-                    <label>Reviewed Date</label>
-                    <input type="date" name="reviewed_date" value="{{ po.reviewed_date or '' }}">
-                </div>
-                <div class="form-group">
-                    <label>Reviewed By</label>
-                    <input type="text" name="reviewed_by" value="{{ po.reviewed_by or '' }}" placeholder="Reviewer name">
-                </div>
-                <div class="form-group">
-                    <label>Approved Date</label>
-                    <input type="date" name="approved_date" value="{{ po.approved_date or '' }}">
-                </div>
-                <div class="form-group">
-                    <label>Approved By</label>
-                    <input type="text" name="approved_by" value="{{ po.approved_by or '' }}" placeholder="Approver name">
-                </div>
-            </div>
-        </div>
-        {% endif %}
-
-        {% if is_amend %}
-        <!-- Cancellation Section -->
-        <div id="cancellationSection" style="display: none;">
-            <h3 style="font-size: 15px; font-weight: 600; color: #d9534f; margin-top: 24px; margin-bottom: 16px; border-bottom: 1px solid #d9534f; padding-bottom: 6px;">
-                Cancellation Details
-            </h3>
-            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-bottom: 24px;">
-                <div class="form-group">
-                    <label>Cancelled By</label>
-                    <input type="text" name="cancelled_by" value="{{ po.cancelled_by or '' }}" placeholder="Who cancelled this PO">
-                </div>
-                <div class="form-group">
-                    <label>Cancel Type</label>
-                    <input type="text" name="cancel_type" value="{{ po.cancel_type or '' }}" placeholder="e.g. Vendor Issue, Project Delayed">
-                </div>
-                <div class="form-group">
-                    <label>Cancelled Date</label>
-                    <input type="datetime-local" name="cancelled_at" value="{{ po.cancelled_at.strftime('%Y-%m-%dT%H:%M') if po.cancelled_at else '' }}">
-                </div>
-            </div>
+        {% if is_amend and (po.approved_by or po.reviewed_by) %}
+        <!-- Previous sign-offs: shown, never edited here -->
+        <div style="margin-top: 20px; padding: 12px 16px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; color:#475569;">
+            {% if po.approved_by %}Last approved by <strong>{{ po.approved_by }}</strong>{% if po.approved_date %} on {{ po.approved_date.strftime('%d-%m-%Y') if po.approved_date.strftime is defined else po.approved_date }}{% endif %}.{% endif %}
+            Reviewer and approver are recorded automatically when this revision is reviewed and approved.
         </div>
         {% endif %}
 
@@ -999,18 +947,7 @@ function removeRow(rowId) {
     }
 }
 
-function toggleStatusSections() {
-    const select = document.getElementById('poStatusSelect');
-    if (!select) return;
-    const status = select.value;
-    const cancellation = document.getElementById('cancellationSection');
-    
-    if (status === 'Cancelled') {
-        cancellation.style.display = 'block';
-    } else {
-        cancellation.style.display = 'none';
-    }
-}
+function toggleStatusSections() { /* status is always Draft on this form */ }
 
 // On load, populate existing items
 document.addEventListener('DOMContentLoaded', () => {

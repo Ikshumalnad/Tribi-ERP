@@ -49,6 +49,26 @@
         arguments[0] = fix(url);
         return _open.apply(window, arguments);
     };
+    // Frames and images whose address is set by script -- the PO PDF preview
+    // (iframe.src = "/purchase-order/5/po-pdf"), the reference side panel.
+    // Without this they asked the root of the site and showed its Not Found.
+    [window.HTMLIFrameElement, window.HTMLImageElement].forEach(function (K) {
+        if (!K) return;
+        var d = Object.getOwnPropertyDescriptor(K.prototype, 'src');
+        if (!d || !d.set) return;
+        Object.defineProperty(K.prototype, 'src', {
+            configurable: true, enumerable: d.enumerable,
+            get: d.get, set: function (v) { d.set.call(this, fix(v)); }
+        });
+    });
+    var _setAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+        if (typeof name === 'string' && name.toLowerCase() === 'src' &&
+            (this instanceof HTMLIFrameElement || this instanceof HTMLImageElement)) {
+            value = fix(String(value));
+        }
+        return _setAttr.call(this, name, value);
+    };
 
     function fixAttr(el, name) {
         var v = el.getAttribute(name);

@@ -52,35 +52,75 @@ def number_to_words_indian(num):
     return " ".join(parts).strip()
 
 
+# How each currency is printed. Any currency in the currency table prints:
+# one listed here gets its symbol and the name of its smaller unit; any other
+# prints under its own code (e.g. "SAR 1,250.50", "SAR ... AND 50/100 ONLY").
+# The PDF font has no glyph for the rupee sign or for Arabic script, so those
+# print as "Rs." and the currency code; the web pages use the real symbols.
+CURRENCY_DISPLAY = {
+    #       PDF symbol  web symbol   in words  smaller unit
+    'INR': ('Rs.',      '\u20b9',    'Rs.',    'PAISE'),
+    'USD': ('$',        '$',         'USD',    'CENTS'),
+    'EUR': ('\u20ac',   '\u20ac',    'EUR',    'CENTS'),
+    'GBP': ('\u00a3',   '\u00a3',    'GBP',    'PENCE'),
+    'AED': ('AED',      'AED',       'AED',    'FILS'),
+    'MYR': ('RM',       'RM',        'MYR',    'SEN'),
+    'SGD': ('S$',       'S$',        'SGD',    'CENTS'),
+    'AUD': ('A$',       'A$',        'AUD',    'CENTS'),
+    'CAD': ('C$',       'C$',        'CAD',    'CENTS'),
+    'CNY': ('CNY',      '\u00a5',    'CNY',    'FEN'),
+    'JPY': ('JPY',      '\u00a5',    'JPY',    None),
+    'CHF': ('CHF',      'CHF',       'CHF',    'RAPPEN'),
+    'SAR': ('SAR',      'SAR',       'SAR',    'HALALAS'),
+    'QAR': ('QAR',      'QAR',       'QAR',    'DIRHAMS'),
+    'THB': ('THB',      '\u0e3f',    'THB',    'SATANG'),
+}
+
+
+def currency_display(code):
+    """{'pdf', 'web', 'words', 'minor'} for a currency code."""
+    code = (code or 'INR').strip().upper() or 'INR'
+    pdf, web, words, minor = CURRENCY_DISPLAY.get(code, (code, code, code, ''))
+    return {'code': code, 'pdf': pdf, 'web': web, 'words': words, 'minor': minor}
+
+
 def amount_in_words(amount, currency_code='INR'):
     try:
         amt = float(amount)
     except (ValueError, TypeError):
         return "ZERO"
-    
-    rupees = int(amt)
-    paise = int(round((amt - rupees) * 100))
-    
-    prefix = "Rs. "
-    sub_unit = "PAISE"
-    if currency_code == 'USD':
-        prefix = "USD "
-        sub_unit = "CENTS"
-    elif currency_code == 'EUR':
-        prefix = "EUR "
-        sub_unit = "CENTS"
-    elif currency_code == 'GBP':
-        prefix = "GBP "
-        sub_unit = "PENCE"
-    elif currency_code == 'INR':
-        prefix = "Rs. "
-        sub_unit = "PAISE"
-    
-    words = prefix + number_to_words_indian(rupees)
-    if paise > 0:
-        words += f" AND {sub_unit} " + number_to_words_indian(paise)
+
+    whole = int(amt)
+    fraction = int(round((amt - whole) * 100))
+    if fraction == 100:
+        whole, fraction = whole + 1, 0
+
+    cur = currency_display(currency_code)
+    words = cur['words'] + " " + number_to_words_indian(whole)
+    if fraction > 0:
+        if cur['minor']:
+            words += f" AND {cur['minor']} " + number_to_words_indian(fraction)
+        elif cur['minor'] == '':
+            # A currency this module has no name for: the plain way of
+            # writing the fraction, as on a cheque.
+            words += f" AND {fraction:02d}/100"
     words += " ONLY."
     return words
+
+
+# What prints on a PO when Settings has nothing saved yet: the details the
+# PO carried before they moved to Settings -> Company details.
+DEFAULT_COMPANY = {
+    'legal_name': 'TRIBI SYSTEMS PRIVATE LIMITED.',
+    'address': 'Regd. Off : No. 55/B\n1st Main Road\nElectronics City - Phase 1\nBangalore - 560100.',
+    'gstin': '29AAAC04139M1Z3',
+    'state': 'Karnataka',
+    'state_code': '29',
+    'item_code_label': 'Tribi',
+    'default_terms': ('Subject to Bangalore Jurisdiction\n'
+                      'Purchase Order No. should be mentioned in all the supporting documents along with the supply of material\n'
+                      'Tribi Item Code should be mentioned in all the supporting documents along with the supply of material'),
+}
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -115,7 +155,10 @@ class NumberedCanvas(canvas.Canvas):
         self.restoreState()
 
 
-def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hide_signature=False, policy_line=None):
+def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hide_signature=False, policy_line=None,
+                 company=None, current_user=None):
+    from xml.sax.saxutils import escape as _esc
+    company = dict(DEFAULT_COMPANY, **{k: v for k, v in (company or {}).items() if v not in (None, '')})
     if policy_line is None:
         try:
             from app import get_setting
@@ -265,12 +308,9 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
     elements.append(Paragraph("PURCHASE ORDER", title_style))
 
     # 2. Top Header Box (Company Info, Logo, GSTIN)
-    col1_content = [
-        Paragraph("TRIBI SYSTEMS PRIVATE LIMITED.", company_title),
-        Paragraph("Regd. Off : No. 55/B", company_address),
-        Paragraph("1st Main Road", company_address),
-        Paragraph("Electronics City - Phase 1", company_address),
-        Paragraph("Bangalore - 560100.", company_address),
+    col1_content = [Paragraph(_esc(company['legal_name']), company_title)] + [
+        Paragraph(_esc(line.strip()), company_address)
+        for line in str(company['address']).splitlines() if line.strip()
     ]
 
     # Load the logo image dynamically and securely using absolute path
@@ -297,11 +337,11 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
         ]
 
     col3_content = [
-        Paragraph("GSTIN : 29AAAC04139M1Z3", right_header_style),
+        Paragraph("GSTIN : " + _esc(company['gstin']), right_header_style),
         Spacer(1, 6),
-        Paragraph("STATE : Karnataka", right_header_style),
+        Paragraph("STATE : " + _esc(company['state']), right_header_style),
         Spacer(1, 4),
-        Paragraph("STATE CODE : 29", right_header_style),
+        Paragraph("STATE CODE : " + _esc(company['state_code']), right_header_style),
     ]
 
     top_table = Table(
@@ -354,9 +394,11 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
     vendor_lines.append(Paragraph("Attn of : ", cell_style))
 
     meta_lines = [
-        Paragraph(f"Prepared by : {po.get('raised_by') or 'Yathisha M N'}", cell_style),
+        # Stored names first; where none is stored, the person producing
+        # this PO -- never a fixed name.
+        Paragraph("Prepared by : " + _esc(po.get('raised_by') or current_user or ''), cell_style),
         Spacer(1, 4),
-        Paragraph(f"Reviewed by : {po.get('reviewed_by') or 'Yathisha M N'}", cell_style),
+        Paragraph("Reviewed by : " + _esc(po.get('reviewed_by') or current_user or ''), cell_style),
         Spacer(1, 10),
         Paragraph(f"Payment Terms : {payment_terms or '0 days'}", cell_style),
     ]
@@ -374,14 +416,8 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
     elements.append(party_table)
 
     # 5. Line Items Table Header
-    currency_code = po.get('currency', 'INR') or 'INR'
-    currency_symbols = {
-        'INR': 'Rs.',
-        'USD': '$',
-        'EUR': '€',
-        'GBP': '£'
-    }
-    currency_symbol = currency_symbols.get(currency_code, 'Rs.')
+    currency_code = (po.get('currency', 'INR') or 'INR').strip().upper()
+    currency_symbol = currency_display(currency_code)['pdf']
 
     headers = [
         Paragraph("No.", table_header_style),
@@ -493,7 +529,7 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
             Paragraph(item_code_text, cell_style),
             Paragraph(item.get('item_desc') or '', cell_style),
             Paragraph(item.get('manufacturer_name') or '', cell_style),
-            Paragraph(item.get('mpn') or f"Tribi - {item.get('item_code', '')}", cell_style),
+            Paragraph(_esc(item.get('mpn') or f"{company['item_code_label']} - {item.get('item_code', '')}"), cell_style),
             Paragraph(f"{qty:g}", cell_center),
             Paragraph(item.get('unit') or 'nos.', cell_center),
             Paragraph(f"{unit_price:.4f}", cell_right),
@@ -607,20 +643,17 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
         # Split terms by newline and filter out empty lines
         terms_list = [line.strip() for line in custom_terms.split('\n') if line.strip()]
     else:
-        terms_list = [
-            "Subject to Bangalore Jurisdiction",
-            "Purchase Order No. should be mentioned in all the supporting documents along with the supply of material",
-            "Tribi Item Code should be mentioned in all the supporting documents along with the supply of material"
-        ]
+        terms_list = [line.strip() for line in str(company['default_terms']).splitlines() if line.strip()]
     for term in terms_list:
         terms_lines.append(Paragraph(term, cell_style))
         terms_lines.append(Spacer(1, 3))
 
-    signatory_name = "" if hide_signature else (po.get('approved_by') or 'Prashanth Alva')
+    # The approver is always stored when a PO is approved; no stand-in name.
+    signatory_name = "" if hide_signature else _esc(po.get('approved_by') or '')
     signatory_date = "" if hide_signature else date_str
 
     signatory_lines = [
-        Paragraph("<b>For TRIBI SYSTEMS PRIVATE LIMITED.</b>", ParagraphStyle('SigHead', parent=cell_center, fontName='Helvetica-Bold')),
+        Paragraph("<b>For " + _esc(company['legal_name']) + "</b>", ParagraphStyle('SigHead', parent=cell_center, fontName='Helvetica-Bold')),
         Spacer(1, 18),
     ]
     if signatory_name:

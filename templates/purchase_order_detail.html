@@ -1,11 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 
-{% set symbol = '₹' %}
-{% if po.currency == 'USD' %}{% set symbol = '$' %}
-{% elif po.currency == 'EUR' %}{% set symbol = '€' %}
-{% elif po.currency == 'GBP' %}{% set symbol = '£' %}
-{% endif %}
+{% set symbol = currency_symbol(po.currency) %}
 
 <div class="breadcrumb">
     <a href="/">Dashboard</a> / <a href="/purchase-order">Purchase orders</a> / {{ po.formatted_po_number }}
@@ -29,7 +25,7 @@
             {% elif po.po_status == 'Reviewed' %}
                 <button type="button" class="btn btn-primary" disabled style="opacity: 0.65; cursor: not-allowed;">Reviewed</button>
             {% endif %}
-        {% else %}
+        {% elif po.po_status not in ['Cancelled', 'Short Closed'] %}
             {% set ver_num = (po.po_version_number | float | int) if po.po_version_number else 0 %}
             {% if po.po_status in PO_APPROVED_FAMILY or ver_num > 0 %}
                 <a href="/purchase-order/{{ po.po_id }}/edit" class="btn btn-warning" style="text-decoration: none;">Amend</a>
