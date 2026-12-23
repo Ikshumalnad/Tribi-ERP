@@ -266,12 +266,11 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
 
     # 2. Top Header Box (Company Info, Logo, GSTIN)
     col1_content = [
-        Paragraph("TRIBI Systems Pvt. Ltd.", company_title),
+        Paragraph("TRIBI SYSTEMS PRIVATE LIMITED.", company_title),
         Paragraph("Regd. Off : No. 55/B", company_address),
         Paragraph("1st Main Road", company_address),
         Paragraph("Electronics City - Phase 1", company_address),
-        Paragraph("Bangalore - 560100", company_address),
-        Paragraph("KARNATAKA", company_address),
+        Paragraph("Bangalore - 560100.", company_address),
     ]
 
     # Load the logo image dynamically and securely using absolute path
@@ -621,7 +620,7 @@ def build_po_pdf(po, po_items, vendor, custom_terms=None, payment_terms=None, hi
     signatory_date = "" if hide_signature else date_str
 
     signatory_lines = [
-        Paragraph("<b>For TRIBI Systems Pvt. Ltd.</b>", ParagraphStyle('SigHead', parent=cell_center, fontName='Helvetica-Bold')),
+        Paragraph("<b>For TRIBI SYSTEMS PRIVATE LIMITED.</b>", ParagraphStyle('SigHead', parent=cell_center, fontName='Helvetica-Bold')),
         Spacer(1, 18),
     ]
     if signatory_name:

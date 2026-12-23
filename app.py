@@ -64,7 +64,7 @@ def _load_secret_key():
 app.secret_key = _load_secret_key()
 
 # Application version shown in the navbar. Update this one line on each release.
-APP_VERSION = '1.1.o'
+APP_VERSION = '1.1.q'
 
 # Decimal places kept on every quantity.
 #
@@ -2809,10 +2809,12 @@ def purchase_order_detail(po_id):
         totals['forgone'] += (forgone or 0.0)
     totals = {k: round(v, QTY_DP) for k, v in totals.items()}
 
+    revisions = po_revision_history(cursor, po_id)
     cursor.close()
     db.close()
     return render_template('purchase_order_detail.html', po=po, po_items=po_items,
-                           totals=totals)
+                           totals=totals, revisions=revisions,
+                           current_revision=_rev_int(po.get('po_version_number')))
 
 # ─── PURCHASE ORDER ACTION: GENERATE PO PDF ─────────────
 @app.route('/purchase-order/<int:po_id>/po-pdf')
@@ -2892,6 +2894,140 @@ def purchase_order_po_pdf(po_id):
     )
 
 # ─── PURCHASE ORDER EDIT ────────────────────────────────
+# ─── PO REVISION HISTORY ────────────────────────────────
+# Every amendment of an approved PO (a new revision: .1, .2, ...) records why
+# it was amended, who did it, when, and exactly what changed -- header fields,
+# the vendor details printed on the PO, and line by line. Each row keeps the
+# PO as it stood before the amendment, so further edits to the same revision
+# before it is approved again are folded into the same record, measured from
+# the approved version.
+PO_REVISION_DDL = """CREATE TABLE IF NOT EXISTS po_revision (
+    rev_id        INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    po_id         INT NOT NULL,
+    revision      INT NOT NULL,
+    from_revision INT NOT NULL,
+    reason        TEXT NOT NULL,
+    amended_by    VARCHAR(100) NULL,
+    user_id       INT NULL,
+    amended_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_by    VARCHAR(100) NULL,
+    updated_at    DATETIME NULL,
+    before_json   MEDIUMTEXT NULL,
+    changes_json  MEDIUMTEXT NULL,
+    PRIMARY KEY (rev_id),
+    UNIQUE KEY uq_po_revision (po_id, revision),
+    KEY idx_po_revision_po (po_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+PO_HEADER_LABELS = [
+    ('vendor', 'Vendor'),
+    ('date_raised', 'PO date'),
+    ('currency', 'Currency'),
+    ('payment_terms', 'Payment terms'),
+    ('custom_terms', 'Terms & conditions'),
+    ('remarks', 'Remarks / instructions'),
+] + [(col, f"Vendor {label} on PO") for _f, col, _t, _m, label in PO_VENDOR_FIELDS]
+
+
+def po_revisions_ready(cursor):
+    cursor.execute("""SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.TABLES
+                       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'po_revision'""")
+    row = cursor.fetchone()
+    return bool((row['n'] if isinstance(row, dict) else row[0]) if row else 0)
+
+
+def _rev_int(v):
+    try:
+        return int(float(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def po_snapshot(cursor, po_id):
+    """The PO as a plain dict of what an amendment can change."""
+    cursor.execute("""SELECT p.*, v.short_name AS vendor_short, v.full_name AS vendor_full
+                        FROM purchase_order p LEFT JOIN vendor v ON v.vendor_id = p.vendor_id
+                       WHERE p.po_id = %s""", (po_id,))
+    po = cursor.fetchone() or {}
+    header = {'vendor': _one_line(po.get('vendor_short') or po.get('vendor_full') or po.get('vendor_id')),
+              'date_raised': po['date_raised'].strftime('%d-%m-%Y') if po.get('date_raised') else ''}
+    for key in ('currency', 'payment_terms', 'custom_terms', 'remarks'):
+        header[key] = ' '.join(str(po.get(key) or '').split())
+    # The vendor details the PO actually prints: its own copy, or the vendor
+    # master for a PO that never had one. Comparing the raw columns would list
+    # every field as "changed" the first time such a PO is amended.
+    card = po_card_values(cursor, po) if po else {}
+    for f, col, _t, _m, _l in PO_VENDOR_FIELDS:
+        header[col] = _one_line(card.get(f))
+    cursor.execute("""SELECT pi.item_id, i.item_code, i.`desc` AS item_desc, pi.qty_ordered,
+                             pi.unit_price, u.unit_short_name AS unit, h.hsn_code AS hsn
+                        FROM po_items pi
+                        JOIN items i ON i.item_id = pi.item_id
+                        LEFT JOIN units u ON u.unit_id = pi.unit_id
+                        LEFT JOIN hsn h ON h.hsn_id = pi.hsn_id
+                       WHERE pi.po_id = %s ORDER BY pi.po_item_id""", (po_id,))
+    lines = [{'item_id': int(l['item_id']), 'item_code': l['item_code'],
+              'desc': _one_line(l['item_desc'])[:80],
+              'qty': round(float(l['qty_ordered'] or 0), QTY_DP),
+              'price': round(float(l['unit_price'] or 0), PRICE_DP),
+              'unit': l['unit'] or '', 'hsn': str(l['hsn'] or '')} for l in cursor.fetchall()]
+    return {'header': header, 'lines': lines, 'version': _rev_int(po.get('po_version_number'))}
+
+
+def po_changes(before, after):
+    """What differs between two snapshots, as a list the PO page can show."""
+    out = []
+    labels = dict(PO_HEADER_LABELS)
+    for key, label in PO_HEADER_LABELS:
+        old, new = (before['header'].get(key) or ''), (after['header'].get(key) or '')
+        if old != new:
+            out.append({'kind': 'header', 'what': label, 'old': old, 'new': new})
+    # Lines are matched by item; an item ordered twice is matched in order.
+    def grouped(lines):
+        g = {}
+        for l in lines:
+            g.setdefault(l['item_id'], []).append(l)
+        return g
+    old_g, new_g = grouped(before['lines']), grouped(after['lines'])
+    order = list(dict.fromkeys([l['item_id'] for l in before['lines']] + [l['item_id'] for l in after['lines']]))
+    for item_id in order:
+        olds, news = old_g.get(item_id, []), new_g.get(item_id, [])
+        for n in range(max(len(olds), len(news))):
+            o = olds[n] if n < len(olds) else None
+            w = news[n] if n < len(news) else None
+            ref = w or o
+            if o and not w:
+                out.append({'kind': 'removed', 'item_code': o['item_code'], 'desc': o['desc'],
+                            'what': 'Line removed',
+                            'old': f"{_trim_number(o['qty'])} {o['unit']} @ {o['price']:.4f}", 'new': ''})
+            elif w and not o:
+                out.append({'kind': 'added', 'item_code': w['item_code'], 'desc': w['desc'],
+                            'what': 'Line added', 'old': '',
+                            'new': f"{_trim_number(w['qty'])} {w['unit']} @ {w['price']:.4f}"})
+            else:
+                for key, label, fmt in (('qty', 'Quantity', _trim_number),
+                                        ('price', 'Unit price', lambda v: f"{v:.4f}"),
+                                        ('unit', 'Unit', str), ('hsn', 'HSN', str)):
+                    if o[key] != w[key]:
+                        out.append({'kind': 'changed', 'item_code': ref['item_code'], 'desc': ref['desc'],
+                                    'what': label, 'old': fmt(o[key]) if o[key] != '' else '—',
+                                    'new': fmt(w[key]) if w[key] != '' else '—'})
+    return out
+
+
+def po_revision_history(cursor, po_id):
+    if not po_revisions_ready(cursor):
+        return []
+    cursor.execute("SELECT * FROM po_revision WHERE po_id = %s ORDER BY revision DESC", (po_id,))
+    revs = cursor.fetchall()
+    for r in revs:
+        try:
+            r['changes'] = json.loads(r['changes_json'] or '[]')
+        except ValueError:
+            r['changes'] = []
+    return revs
+
+
 @app.route('/purchase-order/<int:po_id>/edit', methods=['GET', 'POST'])
 def purchase_order_edit(po_id):
     db = get_db()
@@ -2917,7 +3053,24 @@ def purchase_order_edit(po_id):
     is_previously_approved = (po['po_status'] in
                               ('Approved', 'Partially Received', 'Received'))
 
+    # A revision still waiting for approval (amended, then edited again
+    # before Lock -> Review -> Approve) keeps one history record.
+    open_revision = None
+    if not is_previously_approved and _rev_int(po.get('po_version_number')) > 0 \
+            and po_revisions_ready(cursor):
+        cursor.execute("SELECT * FROM po_revision WHERE po_id = %s AND revision = %s",
+                       (po_id, _rev_int(po.get('po_version_number'))))
+        open_revision = cursor.fetchone()
+
     if request.method == 'POST':
+        amend_reason = ' '.join((request.form.get('amend_reason') or '').split())[:2000]
+        if (is_previously_approved or open_revision) and not amend_reason:
+            cursor.close()
+            db.close()
+            flash("Please give the reason for this amendment. It is saved in the PO's revision history.", "error")
+            return redirect(url_for('purchase_order_edit', po_id=po_id))
+        before_snapshot = po_snapshot(cursor, po_id) if is_previously_approved else None
+
         vendor_id = request.form['vendor_id']
         date_raised = request.form.get('date_raised') or None
         remarks = request.form.get('remarks') or None
@@ -3017,6 +3170,37 @@ def purchase_order_edit(po_id):
             cursor, po_id, vendor_id, read_po_vendor_form(request.form),
             update_master=request.form.get('pv_update_master') == '1')
 
+        # Revision history: what this amendment changed, and why.
+        if po_revisions_ready(cursor) and (before_snapshot or open_revision):
+            who = (session.get('full_name') or session.get('username') or '')[:100] or None
+            after_snapshot = po_snapshot(cursor, po_id)
+            if before_snapshot:
+                changes = po_changes(before_snapshot, after_snapshot)
+                cursor.execute("""INSERT INTO po_revision
+                                    (po_id, revision, from_revision, reason, amended_by, user_id,
+                                     before_json, changes_json)
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                  ON DUPLICATE KEY UPDATE
+                                    from_revision = VALUES(from_revision), reason = VALUES(reason),
+                                    amended_by = VALUES(amended_by), user_id = VALUES(user_id),
+                                    amended_at = NOW(), updated_by = NULL, updated_at = NULL,
+                                    before_json = VALUES(before_json), changes_json = VALUES(changes_json)""",
+                               (po_id, _rev_int(po_version_number), before_snapshot['version'],
+                                amend_reason, who, session.get('user_id'),
+                                json.dumps(before_snapshot), json.dumps(changes)))
+            else:
+                # Edited again before approval: measure from the approved version.
+                try:
+                    approved_version = json.loads(open_revision['before_json'] or '{}')
+                except ValueError:
+                    approved_version = {}
+                changes = (po_changes(approved_version, after_snapshot)
+                           if approved_version.get('lines') is not None else [])
+                cursor.execute("""UPDATE po_revision SET reason = %s, changes_json = %s,
+                                         updated_by = %s, updated_at = NOW()
+                                   WHERE rev_id = %s""",
+                               (amend_reason, json.dumps(changes), who, open_revision['rev_id']))
+
         db.commit()
         cursor.close()
         db.close()
@@ -3064,7 +3248,12 @@ def purchase_order_edit(po_id):
     cursor.close()
     db.close()
 
-    return render_template('purchase_order_edit.html', po=po, vendors=vendors, items=items, units=units, po_items=po_items, is_amend=is_amend, vendor_items=vendor_items, hsns=hsns, currencies=currencies, pv=pv, pv_saved=po.get('po_vendor_name') is not None)
+    needs_reason = is_previously_approved or bool(open_revision)
+    next_revision = (_rev_int(po.get('po_version_number')) + 1 if is_previously_approved
+                     else _rev_int(po.get('po_version_number')))
+    return render_template('purchase_order_edit.html', po=po, vendors=vendors, items=items, units=units, po_items=po_items, is_amend=is_amend, vendor_items=vendor_items, hsns=hsns, currencies=currencies, pv=pv, pv_saved=po.get('po_vendor_name') is not None,
+                           needs_reason=needs_reason, next_revision=next_revision,
+                           amend_reason=(open_revision or {}).get('reason') or '')
 
 
 # ─── PURCHASE ORDER ACTION: LOCK ────────────────────────
@@ -9924,9 +10113,10 @@ def ensure_schema_columns():
             app.logger.error("Could not create storage_adjustment: %s", e)
 
         # One row per QC save (a QC transaction, QC/<fy>/0001...) and one per
-        # GRN line it touched. Adds rows only.
+        # GRN line it touched; one row per PO amendment. Adds rows only.
         for ddl, name in ((QC_TRANSACTION_DDL, 'qc_transaction'),
-                          (QC_TRANSACTION_LINE_DDL, 'qc_transaction_line')):
+                          (QC_TRANSACTION_LINE_DDL, 'qc_transaction_line'),
+                          (PO_REVISION_DDL, 'po_revision')):
             try:
                 cursor.execute(ddl)
                 conn.commit()

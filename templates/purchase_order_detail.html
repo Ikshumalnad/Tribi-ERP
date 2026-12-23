@@ -357,6 +357,57 @@
     </div>
 </div>
 
+
+<!-- Revision History Card -->
+<div style="background:#fff; border:1px solid #e0e0e0; border-radius:10px; padding:24px; margin-bottom:40px;">
+    <h3 style="font-size:14px; font-weight:600; color:#1a2e4a; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:14px; border-bottom: 1px solid #eee; padding-bottom: 6px; display:flex; justify-content:space-between; align-items:center;">
+        <span>Revision History</span>
+        <span style="font-size:12px; font-weight:500; color:#64748b; text-transform:none; letter-spacing:0;">Current revision: .{{ current_revision }}</span>
+    </h3>
+    {% if revisions %}
+        {% for r in revisions %}
+        <div style="border:1px solid #e2e8f0; border-radius:8px; margin-bottom:14px; overflow:hidden;">
+            <div style="background:#f8fafc; padding:10px 14px; display:flex; flex-wrap:wrap; gap:6px 18px; align-items:baseline; border-bottom:1px solid #e2e8f0;">
+                <span style="font-weight:700; color:#1a2e4a;">Revision .{{ r.revision }}</span>
+                <span style="font-size:12px; color:#64748b;">from .{{ r.from_revision }}</span>
+                <span style="font-size:13px; color:#334155;">{{ r.amended_at.strftime('%d-%m-%Y %I:%M %p') if r.amended_at else '' }}</span>
+                <span style="font-size:13px; color:#334155;">by <strong>{{ r.amended_by or '—' }}</strong></span>
+                {% if r.updated_at %}<span style="font-size:12px; color:#64748b;">edited again {{ r.updated_at.strftime('%d-%m-%Y %I:%M %p') }}{% if r.updated_by %} by {{ r.updated_by }}{% endif %}</span>{% endif %}
+                {% if r.revision == current_revision and po.po_status in ('Draft', 'Locked', 'Reviewed') %}<span class="badge badge-inprogress" style="font-size:11px;">awaiting approval</span>{% endif %}
+            </div>
+            <div style="padding:10px 14px; font-size:13px; color:#334155;"><strong>Reason:</strong> {{ r.reason }}</div>
+            {% if r.changes %}
+            <div style="overflow-x:auto;">
+            <table class="data-table" style="font-size:13px; margin:0;">
+                <thead><tr><th style="width:26%;">Item / field</th><th style="width:16%;">Change</th><th>Before</th><th>After</th></tr></thead>
+                <tbody>
+                {% for c in r.changes %}
+                    <tr>
+                        <td>{% if c.item_code %}<strong>{{ c.item_code }}</strong>{% if c.desc %}<div style="font-size:11px; color:#64748b;">{{ c.desc[:60] }}</div>{% endif %}{% else %}<strong>{{ c.what }}</strong>{% endif %}</td>
+                        <td>{% if c.kind == 'added' %}<span style="color:#047857; font-weight:600;">Line added</span>{% elif c.kind == 'removed' %}<span style="color:#b91c1c; font-weight:600;">Line removed</span>{% elif c.item_code %}{{ c.what }}{% else %}Changed{% endif %}</td>
+                        <td style="color:#64748b; white-space:pre-wrap;">{{ c.old if c.old else '—' }}</td>
+                        <td style="font-weight:600; white-space:pre-wrap;">{{ c.new if c.new else '—' }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            </div>
+            {% else %}
+            <div style="padding:0 14px 12px; font-size:13px; color:#64748b;">No changes to the lines or details — re-issued as a new revision.</div>
+            {% endif %}
+        </div>
+        {% endfor %}
+        {% set oldest = revisions[-1].from_revision %}
+        {% if oldest > 0 %}
+        <div style="font-size:12px; color:#64748b;">Revisions up to .{{ oldest }} were made before revision history was recorded, so their changes are not listed.</div>
+        {% endif %}
+    {% elif current_revision > 0 %}
+        <div style="font-size:13px; color:#64748b;">This PO is at revision .{{ current_revision }}. Its amendments were made before revision history was recorded, so their changes are not listed. Future amendments will appear here.</div>
+    {% else %}
+        <div style="font-size:13px; color:#64748b;">Not amended — this is the original issue (.0).</div>
+    {% endif %}
+</div>
+
 <!-- Review Modal -->
 <div id="reviewModal" style="display: none; position: fixed; z-index: 9999; left: 0; top: 0; width: 100%; height: 100%; overflow: auto; background-color: rgba(0,0,0,0.5); backdrop-filter: blur(4px); align-items: center; justify-content: center;">
     <div style="background-color: #fff; margin: auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 12px; width: 95%; max-width: 1000px; height: 85vh; display: flex; flex-direction: column; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04); text-align: left;">

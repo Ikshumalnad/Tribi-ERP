@@ -211,6 +211,19 @@
             <textarea name="remarks" rows="3" placeholder="Enter any extra comments or remarks...">{{ po.remarks or '' }}</textarea>
         </div>
 
+        {% if needs_reason %}
+        <div class="form-group" style="margin-top: 20px; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:14px 16px;">
+            <label for="amend_reason" style="font-weight:600; color:#92400e;">
+                Reason for amendment (revision .{{ next_revision }}) <span style="color:#b91c1c;">*</span>
+            </label>
+            <textarea name="amend_reason" id="amend_reason" rows="2" required maxlength="2000"
+                      placeholder="e.g. Vendor revised the unit price; quantity increased as per production plan">{{ amend_reason }}</textarea>
+            <div style="font-size:12px; color:#92400e; margin-top:4px;">
+                Saved in the PO's revision history with exactly what changed, who amended it and when.
+            </div>
+        </div>
+        {% endif %}
+
         <div class="form-actions" style="display: flex; gap: 12px; margin-top: 24px;">
             <button type="submit" class="btn btn-primary">Save Changes</button>
             <a href="/purchase-order/{{ po.po_id }}" class="btn btn-secondary">Cancel</a>
